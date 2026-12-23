@@ -1,8 +1,42 @@
-# Hackathon raw dataset
-data/raw/
-*.zip
+# Dependencies
+node_modules/
+
+# Build and generated outputs
+.next/
+dist/
+out/
+build/
+coverage/
+.turbo/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 
 # Environment variables
 .env
 .env.*
 !.env.example
+
+# Hackathon raw dataset and archives
+data/raw/
+*.zip
+
+# Keys and certificates
+*.pem
+*.key
+*.cert
+
+# Test and evaluation outputs
+playwright-report/
+test-results/
+eval-results/
+
+# Deployment and OS/IDE metadata
+.vercel/
+.DS_Store
+Thumbs.db
