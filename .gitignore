@@ -1,0 +1,8 @@
+# Hackathon raw dataset
+data/raw/
+*.zip
+
+# Environment variables
+.env
+.env.*
+!.env.example
