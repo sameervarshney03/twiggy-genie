@@ -1,14 +1,38 @@
-/**
- * @twiggy/db — Foundation Placeholder (Phase 1A)
- *
- * Database connectivity (Neon PostgreSQL), Drizzle ORM schema, SQL migrations,
- * and idempotent dataset seeding (data/raw/restaurants.json & dishes.json)
- * will be implemented in Phase 1B.
- *
- * This package intentionally performs no network or database operations yet.
- */
 export const DB_PACKAGE_STATUS = {
   package: "@twiggy/db",
-  phase: "1A",
-  databaseConfigured: false,
+  phase: "1B",
+  databaseConfigured: true,
 } as const;
+
+export {
+  createDbClient,
+  createDbPool,
+  createMigrationClient,
+  type DbClientHandle,
+  type TwiggyDb,
+} from "./client.js";
+
+export {
+  dbEnvSchema,
+  loadRootEnv,
+  migrationEnvSchema,
+  parseDbEnv,
+  parseMigrationEnv,
+  resolveRepoRoot,
+  type DbEnv,
+  type MigrationEnv,
+} from "./env.js";
+
+export { getSafeConnectionTarget, sanitizeDbError } from "./errors.js";
+
+export * from "./schema/index.js";
+
+export {
+  loadRawCatalogueFromDisk,
+  normalizeDishForComparison,
+  normalizeRestaurantForComparison,
+  sha256Hex,
+  validateCatalogueDataset,
+  type DatasetValidationOptions,
+  type ValidatedCatalogueDataset,
+} from "./validation/dataset.js";

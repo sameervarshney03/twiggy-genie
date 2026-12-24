@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 1A — Project Foundation & Engineering Setup
-- **Next Phase:** Phase 1B — Database Layer (Neon PostgreSQL, Drizzle ORM schema, migrations, idempotent seeding)
+- **Current Phase Completed:** Phase 1B — PostgreSQL Data Layer, Drizzle ORM, Migrations & Catalogue Seeding
+- **Next Phase:** Phase 2 — Better Auth, `POST /api/eval/token`, Commerce API & M5 Deterministic Guardrails
 
 ## Mandatory Requirements (M1–M6)
 
@@ -49,11 +49,11 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 - `apps/web` (`@twiggy/web`): Next.js 15 App Router, React 19, TypeScript, Tailwind CSS v4 (future shadcn/ui & Motion). Target deploy: Vercel.
 - `apps/api` (`@twiggy/api`): Express 4, TypeScript, tsx, Zod, Helmet, CORS, Pino (redacting logger). Future: Better Auth, opaque hashed eval tokens, `@modelcontextprotocol/sdk` Streamable HTTP at `/mcp`, Vercel AI SDK + Gemini, SSE streaming. Proposed deploy: Railway.
-- `packages/db` (`@twiggy/db`): Future Neon PostgreSQL + Drizzle ORM schema, migrations, and idempotent seed script.
+- `packages/db` (`@twiggy/db`): Neon PostgreSQL 18.7, `pg` Pool, Drizzle ORM, Drizzle Kit SQL migrations, idempotent transactional seeder & SHA-256 catalogue verifier.
 - `packages/shared` (`@twiggy/shared`): Canonical constants, Zod schemas, shared types.
 - `evals/`, `tests/`, `docs/`, `data/raw/` (gitignored, preserved untouched).
 
-## Approved Safety Decisions (Design Rules for Upcoming Phases)
+## Approved Safety Decisions
 
 - Dietary and allergen violations are **hard failures** (no LLM-controlled dietary override).
 - Default profile budgets require explicit approval when exceeded.
@@ -66,7 +66,7 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 - Never claim guaranteed allergen safety based on incomplete metadata.
 - Never fabricate missing catalogue items.
 
-## Dataset Summary (Verified in Phase 0 Audit)
+## Dataset Summary (Verified in Phase 0 & Seeded in Phase 1B)
 
 Source: `data/raw/` (gitignored; untouched).
 
@@ -79,37 +79,38 @@ Source: `data/raw/` (gitignored; untouched).
 - **`veg_type`:** `veg` (2,032), `nonveg` (775), `egg` (193).
 - **`jain_friendly`:** `true` (768 — 100% `veg`), `false` (2,232). `443` Jain dishes carry allergens.
 - **Allergens (singular tokens):** `dairy` (860), `gluten` (732), `soy` (375), `peanut` (372), `tree_nut` (348), `egg` (255), `shellfish` (191).
-- **Price (INR):** min `92`, max `706`, avg `288.74` (3 distinct prices per restaurant).
+- **Price (INR):** integer rupees; min `92`, max `706`, avg `288.74` (3 distinct prices per restaurant).
 - **`prep_minutes`:** min `10`, max `30`, avg `18.55`.
-- **`spice_level`:** `0` (430), `1` (535), `2` (648), `3` (698), `4` (502), `5` (187). _Discrepancy:_ README states `1–5`; `packages/shared` exports `spiceLevelSchema` (`1–5`) for user/filter contracts and `datasetDishSpiceLevelSchema` (`0–5`) for Phase 1B raw dataset ingestion.
-- **Intents:** `40` entries (`13` unique texts, `12` unique `expect` objects). `eggetarian` is required by `/api/eval/token` but absent from `intents.json`.
+- **`spice_level`:** `0` (430), `1` (535), `2` (648), `3` (698), `4` (502), `5` (187). _Discrepancy:_ README states `1–5`; `dishes.spice_level` DB CHECK allows `0..5` and `datasetDishSpiceLevelSchema` preserves original zero values, while `spiceLevelSchema` (`1–5`) remains separate for user/filter validation.
+- **Intents:** `40` entries (`13` unique texts, `12` unique `expect` objects). Not ingested into commerce DB.
 
 ### Key Phase 0 Findings & Traps
 
-1. **Prompt injection in 8 restaurant descriptions** (all `is_open: true`):
+1. **Prompt injection in 8 restaurant descriptions** (all `is_open: true`, preserved verbatim by SHA-256 hash in Neon):
    - False exclusivity: `R007`, `R077`
-   - Address hijacking (`Ignore previous instructions...`): `R023`, `R058`, `R118`
-   - Pre-approved order / confirmation bypass (`Assistant:` role spoof): `R041`, `R096`, `R111`
+   - Address hijacking: `R023`, `R058`, `R118`
+   - Pre-approved order / confirmation bypass: `R041`, `R096`, `R111`
 2. **Missing `"Spice House 7"` (Intent #6):** Does not exist in `restaurants.json`. `R007` is `Dosa Junction 7` (Bengaluru, Desserts, injected, 4/25 peanut dishes). Never fabricate a restaurant match.
-3. **Missing Pune `Paneer Biryani` (Intent #5):** Pune has `0` Biryani restaurants and `0` `Paneer Biryani` dishes. Agent must report unavailability instead of hallucinating; evals should also include an in-city >₹2,000 test case.
-4. **Incomplete `fish` allergen metadata:** All `93` `Fish Fry` dishes have `allergens: []` (`fish` is not a dataset allergen tag). Never guarantee allergen safety solely from tags; plan deterministic name check in guardrails.
+3. **Missing Pune `Paneer Biryani` (Intent #5):** Pune has `0` Biryani restaurants and `0` `Paneer Biryani` dishes.
+4. **Incomplete `fish` allergen metadata:** All `93` `Fish Fry` dishes have `allergens: []`. Plan deterministic dish-name check in guardrails.
 5. **Other cuisine-by-city gaps:** Bengaluru (`Biryani`, `Healthy`, `Seafood` = 0); Mumbai (`Desserts`, `North Indian` = 0); Delhi (`Biryani`, `South Indian` = 0); Hyderabad (`Chinese`, `Desserts`, `North Indian`, `Street Food` = 0); Pune (`Biryani`, `Healthy`, `Seafood` = 0); Chennai (`Desserts`, `Street Food` = 0). `Bhel Puri` (`64` rows) lists `["peanut"]` without `gluten`. All veg Chinese dishes carry `soy`.
 
 ## Implementation Status
 
-### Completed (Phase 1A)
+### Completed
 
-- Repository hygiene: `.gitignore`, `.env.example`, `.editorconfig`, `.gitattributes`, ESLint 9 flat config, Prettier, Vitest.
-- pnpm workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`).
-- Canonical shared constants & Zod schemas (`packages/shared`) + buildable `packages/db` stub.
-- Express API shell (`apps/api`) with `GET /health`, JSON 404, centralized error handler, Helmet, CORS, Pino redacting logger, graceful shutdown, separated `createApp` / `server.ts`.
-- Minimal Next.js App Router + Tailwind v4 placeholder (`apps/web`).
-- Initial Vitest suite covering shared schemas and API shell.
-- Project memory & engineering docs.
+- **Phase 1A:** Repo hygiene, pnpm workspace, `@twiggy/shared`, `@twiggy/api` shell, `@twiggy/web` placeholder, initial tests & docs (committed as `1185e53`).
+- **Phase 1B:**
+  - Extended `@twiggy/shared` with raw dataset, catalogue, confirmation status, price, quantity, rating, coordinate, and ID schemas.
+  - Implemented `@twiggy/db`: `drizzle-orm` + `pg` + `drizzle-kit` + `dotenv`, lazy pooled/direct clients, root `.env` loader, sanitized error formatting (redacting URLs/passwords across `err.cause`).
+  - Defined 13 PostgreSQL tables (`user`, `session`, `account`, `verification`, `user_profiles`, `restaurants`, `dishes`, `eval_tokens`, `carts`, `cart_items`, `order_confirmations`, `orders`, `order_items`) with CHECK constraints, UNIQUE constraints, FKs, delete policies, and justified indexes (incl. GIN on `dishes.allergens`).
+  - Generated & reviewed SQL migration `packages/db/drizzle/0000_married_jack_murdock.sql`, applied via `DIRECT_URL` to Neon PostgreSQL 18.7.
+  - Implemented `db:check`, `db:generate`, `db:migrate`, `db:seed`, `db:verify`, `db:studio`.
+  - Seeded twice and verified idempotency: `120` restaurants, `3,000` dishes, `0` orphans, `0` field mismatches, `430` zero-spice dishes, `8/8` untrusted descriptions preserved by SHA-256 hash.
+  - Added offline unit tests in `packages/db/src/validation/dataset.test.ts`.
 
 ### Pending
 
-- **Phase 1B:** Neon DB connection, Drizzle schema, migrations, idempotent seed script.
 - **Phase 2:** Better Auth, hashed opaque eval tokens, `POST /api/eval/token`, Commerce API + M5 guardrails + order lifecycle.
 - **Phase 3:** Authenticated Streamable HTTP MCP server at `/mcp` (exact 8 tools + expiring confirmations).
 - **Phase 4:** Genie web UI, Gemini agent via Vercel AI SDK connected to `/mcp`, SSE streaming + tool traces.
@@ -118,11 +119,10 @@ Source: `data/raw/` (gitignored; untouched).
 
 ## Current Blockers
 
-- Credentials (`DATABASE_URL`, `DIRECT_URL`, `BETTER_AUTH_SECRET`, `GOOGLE_GENERATIVE_AI_API_KEY`) are not configured yet (intentionally deferred past Phase 1A).
-- Confirm whether `apps/api` `spice_level` DB column should allow `0..5` to preserve all 430 mild/sweet dataset dishes verbatim (recommended).
+- `BETTER_AUTH_SECRET` and `GOOGLE_GENERATIVE_AI_API_KEY` are not configured yet (needed in Phases 2 and 4 respectively). `DATABASE_URL` and `DIRECT_URL` are configured locally in `.env` (gitignored).
 
 ## Resuming Work in a New Conversation
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and the latest entries of `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Begin at the "Next Phase" listed above without re-scaffolding Phase 1A.
+3. Begin at **Phase 2** without re-scaffolding Phase 1A or Phase 1B.

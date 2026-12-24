@@ -18,7 +18,13 @@
     "typecheck": "pnpm run build:packages && pnpm -r typecheck",
     "test": "vitest run",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "db:check": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:check",
+    "db:generate": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:generate",
+    "db:migrate": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:migrate",
+    "db:seed": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:seed",
+    "db:verify": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:verify",
+    "db:studio": "pnpm --filter @twiggy/db db:studio"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",

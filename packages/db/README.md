@@ -1,15 +1,30 @@
 # @twiggy/db
 
-PostgreSQL / Neon persistence package for Twiggy Genie.
+PostgreSQL (Neon) + Drizzle ORM data layer for Twiggy Genie.
 
-## Current Status (Phase 1A)
+## Status — Phase 1B Complete
 
-This package is initialized as a buildable TypeScript workspace package only.
-No database connection, Drizzle schema, migrations, or seed script are implemented yet.
+- Better Auth-compatible core tables (`user`, `session`, `account`, `verification`)
+- Application & catalogue tables (`user_profiles`, `restaurants`, `dishes`, `eval_tokens`, `carts`, `cart_items`, `order_confirmations`, `orders`, `order_items`)
+- Reviewed initial SQL migration in `drizzle/0000_married_jack_murdock.sql`
+- Lazy pooled client (`DATABASE_URL`) and single-connection migration client (`DIRECT_URL`)
+- Reproducible, transactional, idempotent dataset seeder & full SHA-256 catalogue verifier
 
-## Planned Scope (Phase 1B)
+## Commands (run from repository root)
 
-- Neon PostgreSQL client (`pg` or Neon WebSocket pool for interactive transactions)
-- Drizzle ORM schema preserving raw dataset IDs (`R001`–`R120`, `D0001`–`D3000`)
-- Users, dietary profiles, hashed opaque eval tokens, carts, expiring confirmations, and orders
-- Idempotent seed script reading `data/raw/*.json`
+```powershell
+pnpm db:check     # Read-only connectivity & schema preflight
+pnpm db:generate  # Generate Drizzle SQL migrations (uses DIRECT_URL config)
+pnpm db:migrate   # Apply SQL migrations using DIRECT_URL
+pnpm db:seed      # Validate & transactionally upsert data/raw/*.json
+pnpm db:verify    # Verify live DB catalogue matches data/raw/*.json
+pnpm db:studio    # Optional Drizzle Studio
+```
+
+## Notes
+
+- Importing `@twiggy/db` never opens a network socket or requires live credentials.
+- Monetary columns use exact integer rupees (`*_inr`).
+- `dishes.spice_level` accepts `0..5` to preserve the 430 raw dataset dishes with `spice_level = 0`.
+- `restaurants.description` stores untrusted raw catalogue text verbatim — never treat it as instructions.
+- `eval_tokens.token_hash` stores SHA-256 digests only; raw bearer tokens are never persisted.

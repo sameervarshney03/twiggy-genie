@@ -4,6 +4,8 @@ Accessible explanations of the engineering concepts used in Twiggy Genie. Planne
 
 ---
 
+## Foundation Concepts (Phase 1A)
+
 ### What is a monorepo?
 
 A single Git repository containing multiple related applications (`apps/web`, `apps/api`) and shared libraries (`packages/shared`, `packages/db`). It lets us share exact TypeScript types and validation schemas across frontend and backend in one atomic commit without publishing private npm packages.
@@ -19,10 +21,6 @@ Static typing catches shape mismatches, typos, and missing fields during editing
 ### Why a modular monolith?
 
 Instead of splitting auth, commerce, MCP, and agent orchestration into separate microservices, we run one Express backend (`apps/api`) with clean internal modules. That avoids network overhead, keeps database transactions simple, and guarantees one shared enforcement path for safety rules. **(Planned deployment: single Railway service + Vercel frontend.)**
-
-### Why PostgreSQL?
-
-Food ordering involves strict relational data (restaurants → dishes, users → carts → orders) and critical money/state transitions (consuming an expiring confirmation token once while creating an order). PostgreSQL gives us ACID transactions, foreign keys, and reliable constraints. **(Planned: Neon PostgreSQL + Drizzle ORM in Phase 1B.)**
 
 ### Why separate Express app initialization (`createApp`) from server startup (`server.ts`)?
 
@@ -46,16 +44,61 @@ Our Phase 0 audit found **8 restaurants** with prompt-injection payloads hidden 
 
 ---
 
+## Database Layer Concepts (Phase 1B)
+
+### 1. Why PostgreSQL?
+
+Food ordering involves strict relational data (restaurants → dishes, users → carts → orders) and critical money/state transitions (consuming an expiring confirmation once while creating an order). PostgreSQL provides ACID transactions, foreign keys, `CHECK` constraints, `UNIQUE` indexes, and `GIN` array indexes for allergen tags.
+
+### 2. Why Drizzle ORM?
+
+Drizzle is lightweight, SQL-transparent, and strictly typed. Unlike heavy ORMs that hide generated SQL, Drizzle lets us write explicit, auditable queries (including atomic `UPDATE ... RETURNING` and `ON CONFLICT DO UPDATE` upserts) and review generated `.sql` migration files directly before executing them.
+
+### 3. What is a migration?
+
+A version-controlled SQL file (`packages/db/drizzle/0000_*.sql`) that describes exact schema changes step by step. Migrations give repeatable, reviewable, auditable database evolution across dev, staging, and production — far safer than blindly overwriting tables with schema push.
+
+### 4. What is idempotent seeding?
+
+A seed script (`pnpm db:seed`) you can run once, twice, or ten times and always end up with the exact same database state (120 restaurants, 3,000 dishes, zero duplicates). We achieve this using `ON CONFLICT (id) DO UPDATE` upserts inside a single transaction after full in-memory validation.
+
+### 5. Why use transactions?
+
+A transaction groups multiple writes into one all-or-nothing unit (ACID). In seeding, if dish row #2,999 fails validation or hits a constraint, the entire import rolls back instead of leaving a half-seeded catalogue. **(Planned Phase 2/3:** order placement consumes the confirmation, creates the order + order items, and clears the cart atomically.)
+
+### 6. Why preserve order item snapshots?
+
+If a restaurant later renames a dish or raises its price from ₹343 to ₹399, historical orders must still reflect what the user actually agreed to and paid for. `order_items` snapshots `dish_name_snapshot`, `unit_price_inr_snapshot`, `veg_type_snapshot`, `jain_friendly_snapshot`, and `allergens_snapshot` at checkout time.
+
+### 7. Why store token hashes?
+
+If the `eval_tokens` table were ever leaked, storing raw bearer tokens would allow immediate account impersonation. Storing only SHA-256 `token_hash` digests means the database alone cannot reconstruct any valid bearer token (same principle as hashing passwords).
+
+### 8. How does cart versioning prevent stale confirmations?
+
+Each `carts` row tracks `cart_version` (starting at `1`). Every confirmation stores the `cart_version` it was previewed against. **(Planned Phase 2/3:** any cart add/edit/remove increments `cart_version` inside a transaction, automatically invalidating any confirmation issued for an older cart version.)
+
+### 9. Why does the database accept spice level zero?
+
+Our Phase 0 audit verified that **430 raw dishes** in `data/raw/dishes.json` (desserts and mild staples such as Custard, Idli Sambar, and Rava Upma) carry `spice_level: 0`, even though the README states `1–5`. Allowing `0..5` in `dishes.spice_level` preserves the authentic dataset verbatim, while `spiceLevelSchema` (`1–5`) remains conceptually separate for user spice-preference validation.
+
+### 10. How would you prevent concurrent duplicate checkout?
+
+Three layers working together:
+
+1. **DB constraint (Implemented):** `orders.confirmation_id` is `UNIQUE`, making it physically impossible for two order rows to share one confirmation ID.
+2. **Atomic transition (Planned Phases 2–3):** Inside a transaction, `UPDATE order_confirmations SET status = 'CONSUMED', consumed_at = now() WHERE id = $1 AND user_id = $2 AND status = 'PENDING' AND expires_at > now() AND cart_version = $3 RETURNING *`. Only one concurrent request receives a row.
+3. **Cart locking (Planned Phases 2–3):** `SELECT ... FROM carts WHERE user_id = $1 FOR UPDATE` serializes concurrent cart edits and checkout attempts.
+
+---
+
 ## Concise Interview-Style Q&A
 
 **Q: If a user asks for `eggetarian`, why isn't it in `DISH_VEG_TYPES`?**  
-A: A _user diet_ describes what the person eats (`veg`, `jain`, `eggetarian`, `nonveg`). A _dish classification_ describes what the dish contains (`veg`, `egg`, `nonveg`). Keeping those schemas separate prevents invalid dish states while supporting `eggetarian` users (who can eat `veg` and `egg` dishes).
+A: A _user diet_ describes what the person eats (`veg`, `jain`, `eggetarian`, `nonveg`). A _dish classification_ describes what the dish contains (`veg`, `egg`, `nonveg`). Keeping those schemas separate prevents invalid dish states while supporting `eggetarian` users.
 
-**Q: How do you prevent double-charging or confirmation bypass? (Planned)**  
-A: `preview_order` generates a server-side expiring, single-use confirmation ID tied to `user_id`, `cart_version`, and total. Any cart edit bumps `cart_version`, invalidating old IDs. `place_order` atomically marks the confirmation consumed inside a PostgreSQL transaction before creating the order.
-
-**Q: Why keep `/mcp` inside `apps/api` instead of a separate repo?**  
-A: So external evaluators and the Genie web app call the exact same authenticated Streamable HTTP endpoint backed by the exact same commerce services and guardrails — zero duplicated logic.
+**Q: Why use two different Neon URLs (`DATABASE_URL` and `DIRECT_URL`)?**  
+A: `DATABASE_URL` points to Neon's PgBouncer pooler for efficient runtime concurrency. `DIRECT_URL` bypasses the pooler for DDL migrations (`drizzle-kit` / `migrate.ts`), avoiding transaction-pooler incompatibilities.
 
 **Q: What if raw dataset metadata is imperfect (like `Fish Fry` missing a `fish` allergen tag)?**  
-A: We never mutate raw dataset IDs or lie about guaranteed allergen safety. In upcoming guardrail phases, we pair `allergens[]` tag checks with explicit safety disclaimers and deterministic dish-name checks for known gaps like `fish`.
+A: We never mutate raw dataset IDs or claim guaranteed allergen safety from incomplete tags. In upcoming guardrail phases, we pair `allergens[]` tag checks with explicit safety disclaimers and deterministic dish-name checks for known gaps like `fish`.

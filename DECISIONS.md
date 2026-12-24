@@ -74,7 +74,35 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 
 ## ADR-011: Spice Level Schema Split (Contract vs Raw Dataset)
 
-- **Status:** Accepted (Phase 1A)
+- **Status:** Accepted (Phase 1A; implemented in Phase 1B)
 - **Context:** Specification defines spice levels `1–5`, while Phase 0 discovered `430` raw dishes in `data/raw/dishes.json` have `spice_level: 0`.
-- **Decision:** Export `spiceLevelSchema` (`1–5`) for canonical/user filter validation and `datasetDishSpiceLevelSchema` (`0–5`) strictly for raw dataset ingestion in Phase 1B.
-- **Consequences:** Honors the contract while preventing silent loss or rejection of mild/sweet dishes during seeding.
+- **Decision:** Export `spiceLevelSchema` (`1–5`) for canonical/user filter validation and `datasetDishSpiceLevelSchema` (`0–5`) for raw dataset ingestion and catalogue storage. The PostgreSQL `dishes.spice_level` CHECK constraint accepts `0..5` verbatim.
+- **Consequences:** Honors the contract while preserving all 430 mild/sweet dishes without silent mutation.
+
+## ADR-012: node-postgres (`pg`) with Separate Pooled vs Direct URLs
+
+- **Status:** Accepted (Implemented in Phase 1B)
+- **Context:** Neon exposes pooled (`DATABASE_URL`, PgBouncer) and direct (`DIRECT_URL`) endpoints. DDL migrations should not traverse transaction poolers, while runtime queries benefit from pooling.
+- **Decision:** Use `node-postgres` (`pg.Pool`) with Drizzle ORM (`DATABASE_URL` for runtime/seed/verify, `DIRECT_URL` with `max: 1` for `drizzle-kit` and programmatic migrations). Leave TLS verification enabled.
+- **Consequences:** Full ACID interactive transaction support (`FOR UPDATE`, atomic confirmation consumption) and safe DDL execution.
+
+## ADR-013: Exact Integer Rupee Monetary Storage
+
+- **Status:** Accepted (Implemented in Phase 1B)
+- **Context:** Official dish prices are whole-rupee integers (`₹92`–`₹706`). Floating-point columns risk rounding drift on totals and >₹2,000 threshold checks.
+- **Decision:** Store all monetary columns (`price_inr`, `total_amount_inr`, `unit_price_inr_snapshot`, `default_budget_inr`) as PostgreSQL `integer` representing exact INR rupees.
+- **Consequences:** Exact arithmetic with zero floating-point error; clearly documented units across schema and docs.
+
+## ADR-014: Better Auth Core Schema Compatibility (Singular Table Names)
+
+- **Status:** Accepted (Implemented in Phase 1B)
+- **Context:** Better Auth's Drizzle PostgreSQL adapter expects `user`, `session`, `account`, and `verification` with text primary keys and cascade deletes by default.
+- **Decision:** Create those four tables using Better Auth's canonical column layout and `text` primary keys so Phase 2 attaches `drizzleAdapter(db, { provider: "pg", schema })` without migrations or custom ID adapters.
+- **Consequences:** Zero friction wiring Better Auth in Phase 2.
+
+## ADR-015: Transactional Batched Upsert Seeding & Hash-Based Verification
+
+- **Status:** Accepted (Implemented in Phase 1B)
+- **Context:** Raw dataset contains 120 restaurants, 3,000 dishes, and 8 prompt-injected descriptions that must be preserved verbatim without echoing payloads into logs or leaving partial imports on error.
+- **Decision:** Validate the full dataset in memory before any write, execute batched `ON CONFLICT (id) DO UPDATE` inside one PostgreSQL transaction, and verify source-to-DB parity via normalized SHA-256 digests.
+- **Consequences:** Idempotent, atomic seeding and safe non-echoing integrity checks.

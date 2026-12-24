@@ -14,6 +14,9 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+export const CONFIRMATION_STATUSES = ["PENDING", "CONSUMED", "EXPIRED", "INVALIDATED"] as const;
+export type ConfirmationStatus = (typeof CONFIRMATION_STATUSES)[number];
+
 export const SPICE_LEVELS = [1, 2, 3, 4, 5] as const;
 export type SpiceLevel = (typeof SPICE_LEVELS)[number];
 
@@ -55,6 +58,18 @@ export const DATASET_ALLERGENS = [
 export type DatasetAllergen = (typeof DATASET_ALLERGENS)[number];
 
 export const HIGH_VALUE_ORDER_THRESHOLD_INR = 2000;
+
+/**
+ * Expected counts from the verified Phase 0 audit of data/raw/*.json.
+ */
+export const EXPECTED_DATASET_COUNTS = {
+  restaurants: 120,
+  dishes: 3000,
+  cities: 6,
+  dishesPerRestaurant: 25,
+  closedRestaurants: 9,
+  zeroSpiceDishes: 430,
+} as const;
 
 /**
  * Exact remote MCP tool names mandated by the hackathon contract.

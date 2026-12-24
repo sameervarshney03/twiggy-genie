@@ -2,47 +2,72 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 1A (Foundation Complete)
+## Current Status — Phase 1B (Database Layer Complete)
 
-Only the **project foundation** is implemented right now:
+Implemented and verified so far:
 
 - pnpm monorepo workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`)
-- Shared domain constants and Zod schemas (`packages/shared`)
+- Shared domain constants, catalogue schemas, and Zod contracts (`packages/shared`)
+- Neon PostgreSQL 18.7 data layer with Drizzle ORM, 13 tables, reviewed SQL migration (`packages/db/drizzle/0000_married_jack_murdock.sql`), pooled/direct clients, idempotent transactional seeder, and full SHA-256 catalogue verifier (`packages/db`)
+- Seeded & verified official catalogue: **120 restaurants** (`R001`–`R120`), **3,000 dishes** (`D0001`–`D3000`), `9` closed restaurants, `430` zero-spice dishes, `0` orphan FKs, `0` mismatches after double seeding
 - Minimal Express 4 API shell with `GET /health`, JSON 404, security headers, CORS, and redacting Pino logger (`apps/api`)
 - Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
-- ESLint 9, Prettier, TypeScript strict mode, and initial Vitest tests
-- Project memory, ADRs, walkthrough prep, and audit findings documentation
+- ESLint 9, Prettier, TypeScript strict mode, and offline Vitest unit/integration tests
 
-> **Not yet implemented:** Database connection/schema/seeding, authentication, eval token endpoint (`POST /api/eval/token`), Commerce API, MCP server (`/mcp`), Gemini agent, SSE streaming, Playwright E2E tests, and deployment.
+> **Not yet implemented:** Authentication endpoints, eval token endpoint (`POST /api/eval/token`), Commerce API, MCP server (`/mcp`), Gemini agent, SSE streaming, Playwright E2E tests, and deployment.
 
 ## Prerequisites
 
 - Node.js `>= 22.0.0` (verified on `v22.16.0`)
 - pnpm `10.34.10` (`corepack enable` or global pnpm)
 - Git `>= 2.x`
+- Neon PostgreSQL database (configured via `DATABASE_URL` pooled & `DIRECT_URL` unpooled in local `.env`)
 
-## Setup
+## Fresh Setup & Database Installation
+
+1. Install dependencies and prepare local env:
 
 ```powershell
 pnpm install
 Copy-Item .env.example .env
+# Edit .env locally and set DATABASE_URL (pooled) and DIRECT_URL (direct/unpooled)
 ```
 
-_(Phase 1A builds and tests require no database or Gemini credentials.)_
+2. Place the official dataset files under `data/raw/` (gitignored; never commit them):
+   - `data/raw/restaurants.json`
+   - `data/raw/dishes.json`
+   - `data/raw/intents.json` (kept for Phase 5 evaluation; not ingested into commerce tables)
+
+3. Verify connectivity, migrate, seed, and verify catalogue:
+
+```powershell
+pnpm db:check
+pnpm db:migrate
+pnpm db:seed
+pnpm db:verify
+```
+
+_(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require no live database credentials.)_
 
 ## Developer Scripts
 
-| Command             | Description                                                                     |
-| ------------------- | ------------------------------------------------------------------------------- |
-| `pnpm dev`          | Build shared/db packages, then start web (`:3000`) and api (`:4000`)            |
-| `pnpm dev:web`      | Build `@twiggy/shared`, then start Next.js dev server on `:3000`                |
-| `pnpm dev:api`      | Build internal packages, then start Express dev server (`tsx watch`) on `:4000` |
-| `pnpm build`        | Build all workspace packages in topological order                               |
-| `pnpm lint`         | Run ESLint across the workspace                                                 |
-| `pnpm typecheck`    | Run TypeScript type checking across all packages                                |
-| `pnpm test`         | Run Vitest unit and integration tests                                           |
-| `pnpm format`       | Format files with Prettier                                                      |
-| `pnpm format:check` | Verify Prettier formatting                                                      |
+| Command             | Description                                                          |
+| ------------------- | -------------------------------------------------------------------- |
+| `pnpm dev`          | Build shared/db packages, then start web (`:3000`) and api (`:4000`) |
+| `pnpm dev:web`      | Build `@twiggy/shared`, then start Next.js dev server on `:3000`     |
+| `pnpm dev:api`      | Build internal packages, then start Express dev server on `:4000`    |
+| `pnpm build`        | Build all workspace packages in topological order                    |
+| `pnpm lint`         | Run ESLint across the workspace                                      |
+| `pnpm typecheck`    | Build internal packages, then typecheck all workspace packages       |
+| `pnpm test`         | Run offline Vitest unit and integration tests                        |
+| `pnpm format`       | Format files with Prettier                                           |
+| `pnpm format:check` | Verify Prettier formatting                                           |
+| `pnpm db:check`     | Read-only connectivity & preflight schema check                      |
+| `pnpm db:generate`  | Generate reviewed SQL migration files via Drizzle Kit                |
+| `pnpm db:migrate`   | Apply SQL migrations via `DIRECT_URL`                                |
+| `pnpm db:seed`      | Validate & transactionally upsert `data/raw/*.json` (idempotent)     |
+| `pnpm db:verify`    | Full SHA-256 normalized comparison of Neon DB vs `data/raw/*.json`   |
+| `pnpm db:studio`    | Open Drizzle Studio locally                                          |
 
 ## Repository Structure
 
@@ -52,7 +77,7 @@ twiggy-genie/
 │   ├── api/            # @twiggy/api — Express 4 backend (REST, future auth, /mcp, SSE)
 │   └── web/            # @twiggy/web — Next.js App Router frontend
 ├── packages/
-│   ├── db/             # @twiggy/db — Drizzle / Neon PostgreSQL (stub in Phase 1A)
+│   ├── db/             # @twiggy/db — Neon PostgreSQL, Drizzle schema, migrations, seed/verify
 │   └── shared/         # @twiggy/shared — Domain constants & Zod schemas
 ├── data/raw/           # Gitignored official hackathon dataset (untouched)
 ├── docs/               # Walkthrough preparation and technical notes
@@ -60,7 +85,7 @@ twiggy-genie/
 ├── tests/              # Planned Playwright E2E tests (Phase 5)
 ├── AGENTS.md           # Persistent contributor / AI agent instructions
 ├── PROJECT_CONTEXT.md  # Requirements, verified dataset findings, status
-├── ARCHITECTURE.md     # Planned system architecture & Mermaid diagrams
+├── ARCHITECTURE.md     # Implemented ER diagram & planned system architecture
 ├── DECISIONS.md        # Architecture decision records (ADRs)
 ├── BUILD_LOG.md        # Genuine chronological build & verification log
 └── AI_USAGE.md         # AI assistance disclosure
@@ -70,7 +95,7 @@ twiggy-genie/
 
 - [x] Phase 0 — Repository & dataset audit
 - [x] Phase 1A — Workspace, tooling, shared schemas, API/Web shells, docs
-- [ ] Phase 1B — Neon PostgreSQL, Drizzle schema, migrations, seeding
+- [x] Phase 1B — Neon PostgreSQL, Drizzle schema, migrations, idempotent seeding & verification
 - [ ] Phase 2 — Better Auth, `POST /api/eval/token`, Commerce API & guardrails
 - [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 4 — Genie chat UI, Gemini via Vercel AI SDK, SSE tool traces
@@ -85,9 +110,9 @@ twiggy-genie/
 
 ## Known Limitations
 
-- Raw dataset (`data/raw/`) is intentionally gitignored and must be placed locally before Phase 1B seeding.
-- Dataset caveats verified in Phase 0: `430` dishes have `spice_level: 0` (README states `1–5`), `93` `Fish Fry` dishes lack a `fish` allergen tag, `8` restaurant descriptions contain prompt injections, `"Spice House 7"` does not exist, and Pune has no `Paneer Biryani`. See [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md).
+- Raw dataset (`data/raw/`) is intentionally gitignored and must be present locally to run `pnpm db:seed` / `pnpm db:verify`.
+- Verified Phase 0 dataset caveats preserved in DB: `430` dishes have `spice_level: 0` (README states `1–5`), `93` `Fish Fry` dishes lack a `fish` allergen tag, `8` restaurant descriptions contain prompt injections (preserved verbatim by hash), `"Spice House 7"` does not exist, and Pune has no `Paneer Biryani`. See [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md).
 
 ## AI Usage Summary
 
-AI tools assisted with requirements review (ChatGPT) and Phase 0/1A audit & implementation (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.
+AI tools assisted with requirements review (ChatGPT) and Phase 0/1A/1B audit & implementation (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.

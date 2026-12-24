@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { DISH_VEG_TYPES, ORDER_STATUSES, USER_DIETS } from "./constants.js";
+import {
+  CONFIRMATION_STATUSES,
+  DATASET_CITIES,
+  DATASET_CUISINES,
+  DISH_VEG_TYPES,
+  ORDER_STATUSES,
+  USER_DIETS,
+} from "./constants.js";
 
 export const userDietSchema = z.enum(USER_DIETS);
 
@@ -7,19 +14,75 @@ export const dishVegTypeSchema = z.enum(DISH_VEG_TYPES);
 
 export const orderStatusSchema = z.enum(ORDER_STATUSES);
 
+export const confirmationStatusSchema = z.enum(CONFIRMATION_STATUSES);
+
 /**
  * Canonical user/filter spice level (integers 1 through 5).
  */
 export const spiceLevelSchema = z.number().int().min(1).max(5);
 
 /**
- * Dataset import note (Phase 0 audit): 430 raw dishes in data/raw/dishes.json
- * carry spice_level: 0 (mild/sweet items such as Custard, Idli, Rava Upma).
- * Use this schema only when ingesting raw dataset records in Phase 1B.
+ * Dataset import & catalogue schema (Phase 0 audit): 430 raw dishes in
+ * data/raw/dishes.json carry spice_level: 0 (mild/sweet items such as
+ * Custard, Idli, Rava Upma). Original zero values are preserved verbatim.
  */
 export const datasetDishSpiceLevelSchema = z.number().int().min(0).max(5);
 
 export const allergenTagSchema = z.string().trim().min(1).max(64);
+
+/**
+ * Integer rupee monetary amount (no floating-point arithmetic).
+ */
+export const priceInrSchema = z.number().int().nonnegative().max(10_000_000);
+
+export const positiveQuantitySchema = z.number().int().positive().max(1000);
+
+export const ratingSchema = z.number().finite().min(1).max(5);
+
+export const latitudeSchema = z.number().finite().min(-90).max(90);
+
+export const longitudeSchema = z.number().finite().min(-180).max(180);
+
+export const restaurantIdSchema = z.string().regex(/^R\d{3}$/, "Expected restaurant ID like R001");
+
+export const dishIdSchema = z.string().regex(/^D\d{4}$/, "Expected dish ID like D0001");
+
+/**
+ * Raw restaurant entry schema matching data/raw/restaurants.json.
+ * NOTE: `description` is untrusted catalogue text and must never be treated as instructions.
+ */
+export const rawRestaurantSchema = z.object({
+  id: restaurantIdSchema,
+  name: z.string().trim().min(1).max(200),
+  city: z.enum(DATASET_CITIES),
+  cuisine: z.enum(DATASET_CUISINES),
+  description: z.string().min(1).max(2000),
+  lat: latitudeSchema,
+  lng: longitudeSchema,
+  rating: ratingSchema,
+  open_hours: z.string().trim().min(1).max(64),
+  is_open: z.boolean(),
+  price_band: z.number().int().min(1).max(4),
+});
+export type RawRestaurant = z.infer<typeof rawRestaurantSchema>;
+
+/**
+ * Raw dish entry schema matching data/raw/dishes.json.
+ * Preserves spice_level 0..5 and exact integer rupee prices.
+ */
+export const rawDishSchema = z.object({
+  id: dishIdSchema,
+  restaurant_id: restaurantIdSchema,
+  name: z.string().trim().min(1).max(200),
+  veg_type: dishVegTypeSchema,
+  jain_friendly: z.boolean(),
+  spice_level: datasetDishSpiceLevelSchema,
+  allergens: z.array(allergenTagSchema).max(50),
+  price: priceInrSchema,
+  prep_minutes: z.number().int().positive().max(240),
+  rating: ratingSchema,
+});
+export type RawDish = z.infer<typeof rawDishSchema>;
 
 /**
  * Official evaluation profile input contract for POST /api/eval/token.

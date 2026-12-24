@@ -1,8 +1,8 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** Only the **Phase 1A workspace skeleton, `@twiggy/shared` schemas, minimal `apps/api` (`GET /health`), and placeholder `apps/web`** are currently implemented. Database, auth, commerce endpoints, MCP server, Gemini agent, SSE streaming, and deployments shown below represent the **planned architecture**.
+> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder) and **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding) are **implemented and verified**. Auth endpoints, `/api/eval/token`, Commerce REST API, `/mcp`, Gemini agent, SSE streaming, and deployments remain **planned**.
 
-## System Architecture (Planned)
+## System Architecture (Planned End State)
 
 ```mermaid
 flowchart LR
@@ -38,29 +38,67 @@ Co-locating the Commerce API, authentication, agent orchestration, SSE streaming
 - Shares a single PostgreSQL connection pool and transactional boundary for order placement and confirmation consumption.
 - Keeps frontend (`apps/web`) strictly decoupled from database access (`apps/web` never imports `@twiggy/db`).
 
-## Planned Database Relationships (`packages/db`, Phase 1B)
+## Implemented Database Schema (`packages/db`, Phase 1B)
+
+13 PostgreSQL tables managed via Drizzle ORM and SQL migrations (`packages/db/drizzle/0000_married_jack_murdock.sql`):
 
 ```mermaid
 erDiagram
-  users ||--o| user_profiles : has
-  users ||--o{ eval_tokens : owns
-  users ||--o| carts : has
-  users ||--o{ orders : places
-  users ||--o{ order_confirmations : receives
+  user ||--o{ session : owns
+  user ||--o{ account : links
+  user ||--o| user_profiles : has
+  user ||--o{ eval_tokens : owns
+  user ||--o| carts : has
+  user ||--o{ order_confirmations : receives
+  user ||--o{ orders : places
   restaurants ||--|{ dishes : serves
+  restaurants ||--o{ carts : scopes
+  restaurants ||--o{ orders : fulfills
   carts ||--o{ cart_items : contains
+  carts ||--o{ order_confirmations : snapshots
   dishes ||--o{ cart_items : referenced_by
-  orders ||--|{ order_items : contains
   dishes ||--o{ order_items : snapshotted_from
   orders ||--o| order_confirmations : consumes
+  orders ||--|{ order_items : contains
 ```
 
-Key invariants:
+### Key Implemented Invariants vs Future Application-Layer Guarantees
 
-- Preserve raw string IDs (`restaurants.id = R001..R120`, `dishes.id = D0001..D3000`).
-- Hash opaque eval bearer tokens (`SHA-256`) before storing; never persist raw bearer tokens.
-- Track `cart_version` integer on `carts` so any cart mutation invalidates pending confirmations.
-- Snapshot dish name/price/allergens into `order_items` so historical orders are immutable.
+**Implemented at the database layer (Phase 1B):**
+
+- **Auth compatibility:** `user`, `session`, `account`, `verification` follow Better Auth's core PostgreSQL schema (text PKs, cascade deletes, unique `user.email` and `session.token`).
+- **Raw dataset IDs preserved verbatim:** `restaurants.id` (`R001`–`R120`), `dishes.id` (`D0001`–`D3000`).
+- **Monetary unit:** exact integer INR (`price_inr`, `total_amount_inr`, `unit_price_inr_snapshot`, `default_budget_inr`) with nonnegative/positive CHECK constraints.
+- **Spice-level exception:** `dishes.spice_level` allows `0..5` to preserve the 430 raw mild/sweet dishes verbatim, while `@twiggy/shared` keeps `spiceLevelSchema` (`1..5`) separate for user preferences/filters.
+- **Token hashing:** `eval_tokens.token_hash` is UNIQUE; schema has no raw token column.
+- **Single cart per user:** `carts.user_id` is UNIQUE; `cart_items` has UNIQUE `(cart_id, dish_id)` and `quantity >= 1`.
+- **Confirmation uniqueness:** `orders.confirmation_id` is UNIQUE (one consumed confirmation cannot produce duplicate orders).
+- **Status/timestamp consistency:** CHECK constraints enforce `consumed_at`, `invalidated_at`, and `cancelled_at` presence for respective terminal states, plus `expires_at > created_at`.
+- **Coordinate integrity:** `user_profiles.lat`/`lng` are nullable (no invented eval coordinates), paired (`(lat IS NULL) = (lng IS NULL)`), and range-checked.
+- **Immutable history:** `order_items` snapshots dish name, integer price, `veg_type`, `jain_friendly`, and `allergens`.
+- **Connection pooling:** `DATABASE_URL` (pooled Neon endpoint) for app runtime/seeding/verification; `DIRECT_URL` (unpooled, `max: 1`) exclusively for migrations/DDL.
+
+**Future application-layer guarantees (Phases 2–3):**
+
+- Transactional `SELECT ... FOR UPDATE` on `carts` enforcing `dish.restaurant_id === cart.restaurant_id` and bumping `cart_version` on every edit.
+- Atomic confirmation consumption verifying ownership, unexpired timestamp, `cart_version`, snapshot digest equality, >INR 2,000 high-value approval round, and profile-budget approval.
+- Deterministic diet/allergen (including `fish` name check), closed-restaurant blocking, and prompt-injection framing.
+- City-level fallback coordinates for ETA when `user_profiles.lat`/`lng` are null.
+
+### Justified Indexes
+
+- `restaurants`: `(city, is_open)`, `(cuisine)`, `(city, cuisine)` for discovery filters.
+- `dishes`: `(restaurant_id)`, `(restaurant_id, veg_type, jain_friendly)`, `(veg_type, jain_friendly, price_inr)`, and `GIN (allergens)` for menu and dietary/allergen filtering.
+- `eval_tokens`: `(user_id)` (`token_hash` covered by UNIQUE constraint).
+- `orders`: `(user_id, created_at)` (`confirmation_id` covered by UNIQUE constraint).
+- `order_confirmations`: `(user_id, status)`, `(cart_id, cart_version)`.
+- `order_items`: `(order_id)`.
+- `session`: `(user_id)`, `account`: `(user_id)`, `verification`: `(identifier)`.
+
+### Migration & Seeding Strategy
+
+- **Migrations:** Generated with `drizzle-kit generate` into `packages/db/drizzle/`, reviewed before execution, applied via `drizzle-orm/node-postgres/migrator` over `DIRECT_URL` (never `drizzle-kit push` for production).
+- **Seeding:** `pnpm db:seed` validates the entire `data/raw/*.json` catalogue in memory before writes, then runs batched `ON CONFLICT (id) DO UPDATE` upserts inside one PostgreSQL transaction. `intents.json` is never ingested into commerce tables.
 
 ## Planned MCP Request Flow (`POST /mcp`, Phase 3)
 
@@ -127,3 +165,4 @@ sequenceDiagram
 | Stateless MCP HTTP transport (planned) | Clean client compatibility & crash resilience                  | Requires DB lookup per tool call (acceptable at hackathon scale) |
 | Express 4 over Express 5               | Proven compatibility with `better-auth` & middleware ecosystem | Async errors must be forwarded explicitly                        |
 | No Redis / Kafka / Vector DB           | Lower ops cost and failure surface                             | Order simulation computed via DB timestamps + in-process SSE     |
+| Integer INR columns                    | Zero floating-point rounding drift                             | Assumes whole-rupee catalogue pricing                            |

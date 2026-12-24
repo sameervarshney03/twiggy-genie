@@ -20,3 +20,14 @@ Chronological log of actual completed work and executed verification commands. O
 - Created Vitest unit/integration tests (`packages/shared/src/schemas.test.ts`, `apps/api/src/app.test.ts`).
 - Created documentation: `AGENTS.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `BUILD_LOG.md`, `AI_USAGE.md`, `docs/WALKTHROUGH_PREP.md`, `README.md`, `evals/README.md`, `tests/README.md`.
 - Verification commands and final results recorded in the Phase 1A delivery report after execution.
+
+## 2026-12-24 (IST) — Phase 1B: PostgreSQL Data Layer, Drizzle ORM, Migrations & Catalogue Seeding
+
+- Verified repo state (`1185e53` on `main...origin/main`) and presence of local `.env` without reading or printing secret values.
+- Installed `drizzle-orm`, `pg`, `dotenv`, `zod@^3.24.4`, `drizzle-kit`, `@types/pg`, and `tsx` in `@twiggy/db`.
+- Extended `@twiggy/shared` with `CONFIRMATION_STATUSES`, `EXPECTED_DATASET_COUNTS`, `rawRestaurantSchema`, `rawDishSchema`, `priceInrSchema`, `positiveQuantitySchema`, `ratingSchema`, `latitudeSchema`, `longitudeSchema`, `restaurantIdSchema`, and `dishIdSchema`.
+- Implemented `@twiggy/db`: lazy pooled/direct clients, root `.env` loader, sanitized error formatting, Better Auth-compatible tables (`user`, `session`, `account`, `verification`), application & catalogue tables (`user_profiles`, `restaurants`, `dishes`, `eval_tokens`, `carts`, `cart_items`, `order_confirmations`, `orders`, `order_items`), offline dataset validator, and CLI scripts (`db:check`, `db:generate`, `db:migrate`, `db:seed`, `db:verify`, `db:studio`).
+- Generated and reviewed SQL migration `packages/db/drizzle/0000_married_jack_murdock.sql` (13 tables, additive DDL only).
+- Ran `pnpm db:check` against Neon PostgreSQL 18.7 (0 existing public tables, pooled & direct endpoints verified), applied migration in `5607ms`.
+- Ran `pnpm db:seed` twice (`3321ms`, `2982ms`) and `pnpm db:verify` after each run: 120 restaurants, 3,000 dishes, 0 orphan FKs, 0 normalized mismatches, 430 zero-spice dishes, 9 closed restaurants, 8/8 untrusted descriptions preserved by SHA-256 hash.
+- Added offline unit tests in `packages/db/src/validation/dataset.test.ts` and updated documentation.
