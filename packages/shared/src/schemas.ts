@@ -16,6 +16,8 @@ export const orderStatusSchema = z.enum(ORDER_STATUSES);
 
 export const confirmationStatusSchema = z.enum(CONFIRMATION_STATUSES);
 
+export const datasetCitySchema = z.enum(DATASET_CITIES);
+
 /**
  * Canonical user/filter spice level (integers 1 through 5).
  */
@@ -34,6 +36,8 @@ export const allergenTagSchema = z.string().trim().min(1).max(64);
  * Integer rupee monetary amount (no floating-point arithmetic).
  */
 export const priceInrSchema = z.number().int().nonnegative().max(10_000_000);
+
+export const positiveBudgetInrSchema = z.number().int().positive().max(1_000_000);
 
 export const positiveQuantitySchema = z.number().int().positive().max(1000);
 
@@ -54,7 +58,7 @@ export const dishIdSchema = z.string().regex(/^D\d{4}$/, "Expected dish ID like 
 export const rawRestaurantSchema = z.object({
   id: restaurantIdSchema,
   name: z.string().trim().min(1).max(200),
-  city: z.enum(DATASET_CITIES),
+  city: datasetCitySchema,
   cuisine: z.enum(DATASET_CUISINES),
   description: z.string().min(1).max(2000),
   lat: latitudeSchema,
@@ -87,21 +91,82 @@ export type RawDish = z.infer<typeof rawDishSchema>;
 /**
  * Official evaluation profile input contract for POST /api/eval/token.
  *
+ * Strict object rejects unexpected identity/ownership fields.
  * Keeps user diet distinct from dish veg_type ("eggetarian" is valid for users,
  * while dishes use "veg" | "egg" | "nonveg").
  */
-export const evalProfileInputSchema = z.object({
-  diet: userDietSchema,
-  allergens: z.array(allergenTagSchema).max(50).default([]),
-  city: z.string().trim().min(1).max(100),
-  budget: z.number().finite().positive().max(1_000_000),
-});
+export const evalProfileInputSchema = z
+  .object({
+    diet: userDietSchema,
+    allergens: z.array(allergenTagSchema).max(50).default([]),
+    city: datasetCitySchema,
+    budget: positiveBudgetInrSchema,
+  })
+  .strict();
 export type EvalProfileInput = z.infer<typeof evalProfileInputSchema>;
 
-export const evalTokenResponseSchema = z.object({
-  token: z.string().min(1),
-});
+export const evalTokenResponseSchema = z
+  .object({
+    token: z.string().min(1),
+  })
+  .strict();
 export type EvalTokenResponse = z.infer<typeof evalTokenResponseSchema>;
+
+/**
+ * Partial profile update contract for PATCH /api/profile.
+ *
+ * - `.strict()` rejects unexpected ownership/auth fields (userId, ownerId, role, id, etc.).
+ * - Omitted `allergens` (`undefined`) preserves existing allergens.
+ * - Explicit `allergens: []` intentionally clears allergens.
+ * - Paired coordinate completeness is checked both here and against merged state server-side.
+ */
+export const profileUpdateInputSchema = z
+  .object({
+    city: datasetCitySchema.optional(),
+    address: z.string().trim().min(1).max(500).nullable().optional(),
+    lat: latitudeSchema.nullable().optional(),
+    lng: longitudeSchema.nullable().optional(),
+    diet: userDietSchema.optional(),
+    allergens: z.array(allergenTagSchema).max(50).optional(),
+    defaultBudgetInr: positiveBudgetInrSchema.optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    const latIsNumber = typeof data.lat === "number";
+    const lngIsNumber = typeof data.lng === "number";
+    if ((latIsNumber && data.lng === null) || (lngIsNumber && data.lat === null)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Latitude and longitude must both be provided or both be null.",
+        path: ["lat"],
+      });
+    }
+  });
+export type ProfileUpdateInput = z.infer<typeof profileUpdateInputSchema>;
+
+export const REQUIRED_PROFILE_FIELDS = ["city", "diet", "defaultBudgetInr"] as const;
+export type RequiredProfileField = (typeof REQUIRED_PROFILE_FIELDS)[number];
+
+export const userProfileSchema = z.object({
+  userId: z.string().min(1),
+  city: datasetCitySchema,
+  address: z.string().nullable(),
+  lat: latitudeSchema.nullable(),
+  lng: longitudeSchema.nullable(),
+  diet: userDietSchema,
+  allergens: z.array(z.string()),
+  defaultBudgetInr: positiveBudgetInrSchema,
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type UserProfile = z.infer<typeof userProfileSchema>;
+
+export const profileResponseSchema = z.object({
+  profile: userProfileSchema.nullable(),
+  isComplete: z.boolean(),
+  missingFields: z.array(z.enum(REQUIRED_PROFILE_FIELDS)),
+});
+export type ProfileResponse = z.infer<typeof profileResponseSchema>;
 
 export const healthResponseSchema = z.object({
   status: z.literal("ok"),

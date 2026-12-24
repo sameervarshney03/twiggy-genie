@@ -17,6 +17,7 @@
     "lint": "eslint .",
     "typecheck": "pnpm run build:packages && pnpm -r typecheck",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:check": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:check",

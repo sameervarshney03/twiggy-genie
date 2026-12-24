@@ -100,6 +100,55 @@ erDiagram
 - **Migrations:** Generated with `drizzle-kit generate` into `packages/db/drizzle/`, reviewed before execution, applied via `drizzle-orm/node-postgres/migrator` over `DIRECT_URL` (never `drizzle-kit push` for production).
 - **Seeding:** `pnpm db:seed` validates the entire `data/raw/*.json` catalogue in memory before writes, then runs batched `ON CONFLICT (id) DO UPDATE` upserts inside one PostgreSQL transaction. `intents.json` is never ingested into commerce tables.
 
+## Authentication Architecture (Implemented, Phase 2A)
+
+Two credentials resolve to a single request-scoped identity (`req.auth = { userId, authType: "session" | "eval_token" }`):
+
+1. **Better Auth email/password sessions** (`/api/auth/*`, mounted **before** `express.json()`) using HTTP-only session cookies for browser users.
+2. **Opaque hashed bearer tokens** (`POST /api/eval/token`) using 32 CSPRNG bytes returned once (`{ token }`) and stored strictly as SHA-256 `token_hash` digests in `eval_tokens`.
+
+```mermaid
+sequenceDiagram
+  participant User as Browser User
+  participant Web as apps/web
+  participant API as apps/api
+  participant BA as Better Auth (/api/auth/*)
+  participant DB as Neon PostgreSQL
+
+  User->>Web: Sign up / Sign in (email + password)
+  Web->>API: POST /api/auth/sign-in/email (Origin: WEB_ORIGIN)
+  API->>BA: Verify origin, forward raw stream (pre express.json)
+  BA->>DB: Verify salted password hash, insert session row
+  BA-->>User: Set-Cookie (HttpOnly session token)
+  User->>API: GET /api/profile (Cookie)
+  API->>BA: getSession(fromNodeHeaders)
+  BA->>DB: Validate active session
+  API->>DB: SELECT explicit profile columns WHERE user_id = req.auth.userId
+  API-->>User: { profile, isComplete, missingFields }
+```
+
+```mermaid
+sequenceDiagram
+  participant Eval as Evaluator / MCP Client
+  participant API as apps/api
+  participant DB as Neon PostgreSQL
+
+  Eval->>API: POST /api/eval/token { diet, allergens, city, budget }
+  API->>API: Zod strict validation + IP rate limit (120/min) + 32-byte CSPRNG token + SHA-256 hash
+  API->>DB: BEGIN TX -> insert user (@eval.twiggy-genie.invalid, no password) -> insert user_profiles -> insert eval_tokens(token_hash) -> COMMIT
+  API-->>Eval: 201 { token } (Cache-Control: no-store)
+  Eval->>API: GET /api/profile (Authorization: Bearer <token>)
+  API->>API: Hash bearer token -> lookup eval_tokens (check exists, not revoked, not expired)
+  API-->>Eval: 200 isolated user profile (never falls back to cookie if bearer invalid)
+```
+
+### Production Cookie / Cross-Domain Notes
+
+`SameSite=Lax` cookies work cleanly on `localhost` and same-site deployments (`app.example.com` + `api.example.com`). When deploying `apps/web` on Vercel and `apps/api` on Railway across unrelated domains (`*.vercel.app` ↔ `*.up.railway.app`), modern browsers block third-party cookies. Recommended production pattern:
+
+1. Proxy `/api/*` through Next.js rewrites (or attach custom subdomains on the same registrable domain) so cookies remain **first-party** and `SameSite=Lax` + `Secure` stay strict.
+2. Only switch `AUTH_COOKIE_SAME_SITE=none` as a documented fallback over HTTPS when same-site routing is unavailable.
+
 ## Planned MCP Request Flow (`POST /mcp`, Phase 3)
 
 ```mermaid

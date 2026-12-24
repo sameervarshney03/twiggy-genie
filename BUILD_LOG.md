@@ -31,3 +31,13 @@ Chronological log of actual completed work and executed verification commands. O
 - Ran `pnpm db:check` against Neon PostgreSQL 18.7 (0 existing public tables, pooled & direct endpoints verified), applied migration in `5607ms`.
 - Ran `pnpm db:seed` twice (`3321ms`, `2982ms`) and `pnpm db:verify` after each run: 120 restaurants, 3,000 dishes, 0 orphan FKs, 0 normalized mismatches, 430 zero-spice dishes, 9 closed restaurants, 8/8 untrusted descriptions preserved by SHA-256 hash.
 - Added offline unit tests in `packages/db/src/validation/dataset.test.ts` and updated documentation.
+
+## 2026-12-24 (IST) — Phase 2A: Authentication, User Profiles, Eval Token API & User Isolation
+
+- Installed `better-auth@1.7.32`, `@twiggy/db@workspace:*`, `dotenv`, and `drizzle-orm@^0.45.4` in `@twiggy/api`.
+- Verified `better-auth@1.7.32` core table schema programmatically via `getAuthTables` — 100% match with Phase 1B `packages/db/src/schema/auth.ts` (no new migration required).
+- Noted peer warning: `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`.
+- Added allergen normalization/deduplication (`packages/shared/src/allergens.ts`), strict `evalProfileInputSchema`, `profileUpdateInputSchema`, `userProfileSchema`, and `profileResponseSchema`.
+- Implemented Better Auth integration (mounted at `/api/auth/*` before `express.json()`), reserved-domain signup block (`@eval.twiggy-genie.invalid`), opaque CSPRNG SHA-256 hashed eval token service (atomic transaction), profile service (explicit projections, allergen preservation, coordinate pairing, completeness), unified `requireAuth` middleware (no invalid-bearer fallback, conflicting credential rejection), IP rate limiter (`120/min`), and `POST /api/eval/token` + `GET/PATCH /api/profile` routes.
+- Added offline unit/HTTP tests (`apps/api/src/auth/auth.test.ts`) and isolated live PostgreSQL integration test harness (`apps/api/src/integration/auth-flow.integration.test.ts`).
+- Updated docs (`README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `BUILD_LOG.md`, `AI_USAGE.md`, `docs/WALKTHROUGH_PREP.md`, `.env.example`).

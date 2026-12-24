@@ -21,15 +21,19 @@ export {
   type McpToolName,
 } from "./constants.js";
 
+export { normalizeAllergenTag, normalizeAllergens } from "./allergens.js";
+
 export {
   userDietSchema,
   dishVegTypeSchema,
   orderStatusSchema,
   confirmationStatusSchema,
+  datasetCitySchema,
   spiceLevelSchema,
   datasetDishSpiceLevelSchema,
   allergenTagSchema,
   priceInrSchema,
+  positiveBudgetInrSchema,
   positiveQuantitySchema,
   ratingSchema,
   latitudeSchema,
@@ -40,12 +44,20 @@ export {
   rawDishSchema,
   evalProfileInputSchema,
   evalTokenResponseSchema,
+  profileUpdateInputSchema,
+  REQUIRED_PROFILE_FIELDS,
+  userProfileSchema,
+  profileResponseSchema,
   healthResponseSchema,
   apiErrorResponseSchema,
   type RawRestaurant,
   type RawDish,
   type EvalProfileInput,
   type EvalTokenResponse,
+  type ProfileUpdateInput,
+  type RequiredProfileField,
+  type UserProfile,
+  type ProfileResponse,
   type HealthResponse,
   type ApiErrorResponse,
 } from "./schemas.js";

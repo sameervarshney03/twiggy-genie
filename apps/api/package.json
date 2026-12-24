@@ -11,8 +11,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@twiggy/db": "workspace:*",
     "@twiggy/shared": "workspace:*",
+    "better-auth": "^1.7.32",
     "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
     "helmet": "^8.1.0",
     "pino": "^9.6.0",

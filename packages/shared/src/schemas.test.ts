@@ -6,7 +6,9 @@ import {
   datasetDishSpiceLevelSchema,
   dishVegTypeSchema,
   evalProfileInputSchema,
+  normalizeAllergens,
   orderStatusSchema,
+  profileUpdateInputSchema,
   spiceLevelSchema,
   userDietSchema,
 } from "./index.js";
@@ -158,5 +160,59 @@ describe("evalProfileInputSchema", () => {
         city: "Bengaluru",
       }).success,
     ).toBe(false);
+
+    expect(
+      evalProfileInputSchema.safeParse({
+        diet: "veg",
+        allergens: [],
+        city: "NotACity",
+        budget: 500,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      evalProfileInputSchema.safeParse({
+        diet: "veg",
+        allergens: [],
+        city: "Bengaluru",
+        budget: 500,
+        userId: "attacker",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("allergen normalization and profile updates", () => {
+  it("normalizes aliases, case, whitespace, and deduplicates allergens", () => {
+    expect(
+      normalizeAllergens([" Peanuts ", "PEANUT", "Tree Nuts", "tree-nut", "Milk", "Eggs"]),
+    ).toEqual(["dairy", "egg", "peanut", "tree_nut"]);
+  });
+
+  it("rejects unexpected ownership fields on PATCH profile input", () => {
+    expect(
+      profileUpdateInputSchema.safeParse({
+        city: "Pune",
+        userId: "other-user",
+      }).success,
+    ).toBe(false);
+    expect(
+      profileUpdateInputSchema.safeParse({
+        ownerId: "other-user",
+      }).success,
+    ).toBe(false);
+    expect(
+      profileUpdateInputSchema.safeParse({
+        role: "admin",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves omitted allergens vs explicit empty array", () => {
+    const omitted = profileUpdateInputSchema.parse({ city: "Mumbai" });
+    expect(omitted.allergens).toBeUndefined();
+
+    const cleared = profileUpdateInputSchema.parse({ allergens: [] });
+    expect(cleared.allergens).toEqual([]);
   });
 });

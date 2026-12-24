@@ -106,3 +106,24 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** Raw dataset contains 120 restaurants, 3,000 dishes, and 8 prompt-injected descriptions that must be preserved verbatim without echoing payloads into logs or leaving partial imports on error.
 - **Decision:** Validate the full dataset in memory before any write, execute batched `ON CONFLICT (id) DO UPDATE` inside one PostgreSQL transaction, and verify source-to-DB parity via normalized SHA-256 digests.
 - **Consequences:** Idempotent, atomic seeding and safe non-echoing integrity checks.
+
+## ADR-016: Dual Auth Model (Better Auth Sessions + Hashed Opaque Eval Tokens)
+
+- **Status:** Accepted (Implemented in Phase 2A)
+- **Context:** Browser users need secure email/password sessions while automated evaluators and future MCP clients require stateless-feeling `Authorization: Bearer <token>` credentials created via `POST /api/eval/token`.
+- **Decision:** Use Better Auth (`drizzleAdapter`) mounted before `express.json()` for `/api/auth/*` cookie sessions, and issue 32-byte CSPRNG opaque bearer tokens stored only as SHA-256 digests in `eval_tokens`. Both resolve into request-scoped `req.auth = { userId, authType }`; invalid bearer headers never fall back to cookies, and conflicting identities return `401 CONFLICTING_CREDENTIALS`.
+- **Consequences:** Clean unified authorization across REST, future `/mcp`, and future Genie agent with zero raw token storage.
+
+## ADR-017: Reserved Eval Domain & Atomic Eval Provisioning
+
+- **Status:** Accepted (Implemented in Phase 2A)
+- **Context:** Synthetic evaluation users must never be claimable via human signup/recovery flows, and failed provisioning must never leave orphan user rows.
+- **Decision:** Provision `user` (`eval_<uuid>@eval.twiggy-genie.invalid`), `user_profiles`, and `eval_tokens` atomically inside one DB transaction with no `account` password credential, and block that domain inside Better Auth's `databaseHooks.user.create.before`.
+- **Consequences:** Strong isolation between human and evaluation accounts without extra schema migrations.
+
+## ADR-018: Explicit Onboarding & Strict Partial Profile Updates
+
+- **Status:** Accepted (Implemented in Phase 2A)
+- **Context:** Guessing a normal user's diet or accidentally wiping allergies during a partial update would violate M5 safety principles.
+- **Decision:** Return explicit `isComplete` and `missingFields` on `GET /api/profile`; require `city`, `diet`, and `defaultBudgetInr` on initial profile creation; use `.strict()` Zod schemas rejecting ownership/role fields; normalize/deduplicate allergens; and treat omitted `allergens` as "preserve existing" vs explicit `[]` as "clear intentionally."
+- **Consequences:** Prevents accidental allergen loss, identity injection, and unconsented dietary assumptions.

@@ -1,11 +1,48 @@
 import http from "node:http";
+import { createDbClient, loadRootEnv, sanitizeDbError } from "@twiggy/db";
+import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { createApp } from "./app.js";
-import { parseEnv } from "./config/env.js";
+import { createBetterAuth } from "./auth/better-auth.js";
+import {
+  createDrizzleEvalTokenRepository,
+  createEvalTokenService,
+} from "./auth/eval-token-service.js";
+import { createDrizzleProfileRepository, createProfileService } from "./auth/profile-service.js";
+import { parseRuntimeEnv } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
 
-const env = parseEnv();
+loadRootEnv();
+const env = parseRuntimeEnv();
 const logger = createLogger(env.LOG_LEVEL, env.NODE_ENV === "test");
-const app = createApp({ env });
+
+const dbHandle = createDbClient(env.DATABASE_URL);
+const auth = createBetterAuth({ db: dbHandle.db, env });
+
+const evalTokenService = createEvalTokenService({
+  repo: createDrizzleEvalTokenRepository(dbHandle.db),
+  ttlSeconds: env.EVAL_TOKEN_TTL_SECONDS,
+});
+
+const profileService = createProfileService({
+  repo: createDrizzleProfileRepository(dbHandle.db),
+});
+
+const app = createApp({
+  env,
+  authHandler: toNodeHandler(auth),
+  getSession: async (req) => {
+    const session = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+    if (!session) {
+      return null;
+    }
+    return { userId: session.user.id };
+  },
+  evalTokenService,
+  profileService,
+});
+
 const server = http.createServer(app);
 
 let isShuttingDown = false;
@@ -24,13 +61,21 @@ function shutdown(signal: string): void {
   forceExitTimer.unref();
 
   server.close((err) => {
-    clearTimeout(forceExitTimer);
-    if (err) {
-      logger.error({ err }, "Error while closing HTTP server");
-      process.exit(1);
-    }
-    logger.info("HTTP server closed cleanly");
-    process.exit(0);
+    void (async () => {
+      try {
+        await dbHandle.close();
+      } catch (closeErr) {
+        logger.error({ err: sanitizeDbError(closeErr) }, "Error closing database pool");
+      } finally {
+        clearTimeout(forceExitTimer);
+        if (err) {
+          logger.error({ err }, "Error while closing HTTP server");
+          process.exit(1);
+        }
+        logger.info("HTTP server and database pool closed cleanly");
+        process.exit(0);
+      }
+    })();
   });
 }
 

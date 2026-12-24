@@ -102,3 +102,48 @@ A: `DATABASE_URL` points to Neon's PgBouncer pooler for efficient runtime concur
 
 **Q: What if raw dataset metadata is imperfect (like `Fish Fry` missing a `fish` allergen tag)?**  
 A: We never mutate raw dataset IDs or claim guaranteed allergen safety from incomplete tags. In upcoming guardrail phases, we pair `allergens[]` tag checks with explicit safety disclaimers and deterministic dish-name checks for known gaps like `fish`.
+
+---
+
+## Authentication & Isolation Concepts (Phase 2A)
+
+### 1. Authentication versus authorization
+
+- **Authentication** verifies _who_ the caller is (via Better Auth session cookie or SHA-256 hashed bearer token).
+- **Authorization** verifies _what_ that caller is allowed to access or modify (e.g., `assertOwnedByUser(req.auth, ownerUserId)` and scoping every DB query by `req.auth.userId`).
+
+### 2. Why use Better Auth?
+
+It provides audited password hashing, session lifecycle management, CSRF/origin validation, and a native Drizzle PostgreSQL adapter (`drizzleAdapter`) without rolling error-prone custom crypto or session storage.
+
+### 3. Why use session cookies for browser users?
+
+`HttpOnly` session cookies cannot be read by JavaScript (mitigating XSS token theft) and integrate automatically with browser navigation and CSRF origin protections.
+
+### 4. Why use bearer tokens for external MCP clients?
+
+CLI tools, automated evaluators, and remote MCP clients do not share browser cookie jars. Standard `Authorization: Bearer <token>` headers work cleanly over Streamable HTTP (`/mcp`).
+
+### 5. Why store token hashes?
+
+Storing only SHA-256 digests (`eval_tokens.token_hash`) ensures a database dump never leaks usable bearer tokens — matching the security model of password hashing.
+
+### 6. Why create fresh evaluation users?
+
+Reusing one user across evaluation runs causes cart pollution, leftover confirmations, and leaking allergies/diets between intents. Creating a fresh isolated user per `POST /api/eval/token` call makes every evaluation deterministic and isolated.
+
+### 7. Why use a transaction during evaluation user creation?
+
+Provisioning inserts into three tables (`user`, `user_profiles`, `eval_tokens`). Wrapping them in one PostgreSQL transaction prevents orphan user rows or profileless tokens if any write fails.
+
+### 8. How is cross-user access prevented?
+
+Every protected route derives `userId` strictly from `req.auth` (verified credentials only), Zod `.strict()` schemas reject `userId`/`ownerId`/`role` in request bodies, explicit DB column projections avoid leaking secrets, and invalid Bearer headers never fall back to session cookies.
+
+### 9. What happens when a token expires?
+
+`verifyBearerToken` compares `expiresAt` against current server time and immediately rejects expired tokens with `401 TOKEN_EXPIRED` (and revoked tokens with `401 TOKEN_REVOKED`).
+
+### 10. How will Genie authenticate to the same MCP server? _(Planned Phases 3–4)_
+
+The backend agent orchestration layer will authenticate requests to `/mcp` using the active user's verified per-user credential so Genie exercises the exact same tools, isolation boundaries, and deterministic guardrails as external evaluators.

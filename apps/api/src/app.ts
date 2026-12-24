@@ -1,20 +1,35 @@
 import { type HealthResponse } from "@twiggy/shared";
 import cors from "cors";
-import express, { type Express } from "express";
+import express, { type Express, type RequestHandler } from "express";
 import helmet from "helmet";
+import { createRequireAuth, type SessionLookupFn } from "./auth/auth-middleware.js";
+import { type EvalTokenService } from "./auth/eval-token-service.js";
+import { type ProfileService } from "./auth/profile-service.js";
 import { type AppEnv } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
-import { createErrorHandler, notFoundHandler } from "./middleware/error-handler.js";
+import { createErrorHandler, HttpError, notFoundHandler } from "./middleware/error-handler.js";
+import { createIpRateLimiter } from "./middleware/rate-limit.js";
+import { createEvalTokenRouter } from "./routes/eval-token.js";
+import { createProfileRouter } from "./routes/profile.js";
 
 export interface CreateAppOptions {
   env: AppEnv;
+  /**
+   * Better Auth handler mounted at `/api/auth/*` BEFORE `express.json()` so
+   * request body streams remain intact for Better Auth.
+   */
+  authHandler?: RequestHandler;
+  getSession?: SessionLookupFn;
+  evalTokenService?: EvalTokenService;
+  profileService?: ProfileService;
 }
 
 /**
  * Builds the Express application without starting an HTTP listener so
- * integration tests can import and invoke routes directly.
+ * unit and integration tests can import and invoke routes directly.
  */
-export function createApp({ env }: CreateAppOptions): Express {
+export function createApp(options: CreateAppOptions): Express {
+  const { env, authHandler, getSession, evalTokenService, profileService } = options;
   const isTest = env.NODE_ENV === "test";
   const isProduction = env.NODE_ENV === "production";
   const logger = createLogger(env.LOG_LEVEL, isTest);
@@ -27,15 +42,21 @@ export function createApp({ env }: CreateAppOptions): Express {
 
   app.use(
     cors({
-      origin: env.WEB_ORIGIN,
+      origin: (origin, callback) => {
+        // Allow non-browser / server-to-server requests (no Origin header) and the explicit WEB_ORIGIN.
+        if (!origin || origin === env.WEB_ORIGIN) {
+          callback(null, true);
+          return;
+        }
+        callback(new HttpError(403, "FORBIDDEN_ORIGIN", "Origin is not allowed by CORS policy."));
+      },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowedHeaders: ["Content-Type", "Authorization"],
     }),
   );
 
-  app.use(express.json({ limit: "1mb" }));
-
+  // Safe metadata-only request logging (never logs headers, bodies, tokens, or responses).
   app.use((req, res, next) => {
     const start = Date.now();
     res.on("finish", () => {
@@ -52,6 +73,20 @@ export function createApp({ env }: CreateAppOptions): Express {
     next();
   });
 
+  // IMPORTANT: Mount Better Auth BEFORE express.json() so it receives the raw stream.
+  if (authHandler) {
+    app.all("/api/auth/*", (req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin && origin !== env.WEB_ORIGIN) {
+        next(new HttpError(403, "FORBIDDEN_ORIGIN", "Untrusted request origin."));
+        return;
+      }
+      authHandler(req, res, next);
+    });
+  }
+
+  app.use(express.json({ limit: "1mb" }));
+
   app.get("/health", (_req, res) => {
     const payload: HealthResponse = {
       status: "ok",
@@ -60,6 +95,22 @@ export function createApp({ env }: CreateAppOptions): Express {
     };
     res.status(200).json(payload);
   });
+
+  if (evalTokenService) {
+    const evalRateLimiter = createIpRateLimiter({
+      windowMs: 60_000,
+      maxRequests: env.EVAL_TOKEN_RATE_LIMIT_PER_MIN,
+    });
+    app.use(createEvalTokenRouter({ evalTokenService, rateLimiter: evalRateLimiter }));
+  }
+
+  if (profileService && evalTokenService && getSession) {
+    const requireAuth = createRequireAuth({
+      getSession,
+      verifyBearerToken: (rawToken) => evalTokenService.verifyBearerToken(rawToken),
+    });
+    app.use(createProfileRouter({ profileService, requireAuth }));
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger, isProduction));

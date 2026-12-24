@@ -1,21 +1,63 @@
 import { z } from "zod";
 
-const envSchema = z.object({
+const baseEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   WEB_ORIGIN: z.string().url().default("http://localhost:3000"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  EVAL_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(60 * 60 * 24 * 7)
+    .default(60 * 60 * 24),
+  EVAL_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(10).max(5000).default(120),
+  AUTH_COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
 });
 
-export type AppEnv = z.infer<typeof envSchema>;
+const runtimeEnvSchema = baseEnvSchema.extend({
+  DATABASE_URL: z
+    .string()
+    .trim()
+    .min(1, "DATABASE_URL is required")
+    .refine(
+      (value) => value.startsWith("postgres://") || value.startsWith("postgresql://"),
+      "DATABASE_URL must use postgres:// or postgresql:// scheme",
+    ),
+  BETTER_AUTH_SECRET: z
+    .string()
+    .min(32, "BETTER_AUTH_SECRET must be at least 32 characters for session security"),
+  BETTER_AUTH_URL: z.string().url().default("http://localhost:4000"),
+});
 
+export type AppEnv = z.infer<typeof baseEnvSchema>;
+export type RuntimeEnv = z.infer<typeof runtimeEnvSchema>;
+
+function formatIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
+    .join("; ");
+}
+
+/**
+ * Parses non-secret base API settings (safe for offline builds and unit tests).
+ */
 export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppEnv {
-  const result = envSchema.safeParse(rawEnv);
+  const result = baseEnvSchema.safeParse(rawEnv);
   if (!result.success) {
-    const details = result.error.issues
-      .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
-      .join("; ");
-    throw new Error(`Invalid API environment configuration: ${details}`);
+    throw new Error(`Invalid API environment configuration: ${formatIssues(result.error)}`);
+  }
+  return result.data;
+}
+
+/**
+ * Parses full runtime configuration required to start the live server.
+ * Never logs env values.
+ */
+export function parseRuntimeEnv(rawEnv: NodeJS.ProcessEnv = process.env): RuntimeEnv {
+  const result = runtimeEnvSchema.safeParse(rawEnv);
+  if (!result.success) {
+    throw new Error(`Invalid API runtime environment configuration: ${formatIssues(result.error)}`);
   }
   return result.data;
 }

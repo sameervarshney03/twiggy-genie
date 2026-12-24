@@ -91,12 +91,57 @@ twiggy-genie/
 └── AI_USAGE.md         # AI assistance disclosure
 ```
 
+## Developer Experience — PowerShell Auth Examples (Placeholders Only)
+
+```powershell
+# 1. Start API & Web (requires .env with DATABASE_URL, DIRECT_URL, BETTER_AUTH_SECRET)
+pnpm dev
+
+# 2. Sign up a normal user
+Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-up/email" `
+  -Headers @{ Origin = "http://localhost:3000" } -ContentType "application/json" `
+  -SessionVariable webSession `
+  -Body '{"name":"Demo User","email":"demo@example.com","password":"ReplaceWithStrongPassword1!"}'
+
+# 3. Log in with session cookie
+Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-in/email" `
+  -Headers @{ Origin = "http://localhost:3000" } -ContentType "application/json" `
+  -SessionVariable webSession `
+  -Body '{"email":"demo@example.com","password":"ReplaceWithStrongPassword1!"}'
+
+# 4. Retrieve authenticated profile (initially isComplete: false)
+Invoke-RestMethod -Method Get -Uri "http://localhost:4000/api/profile" -WebSession $webSession
+
+# 5. Complete / update dietary preferences
+Invoke-RestMethod -Method Patch -Uri "http://localhost:4000/api/profile" `
+  -WebSession $webSession -ContentType "application/json" `
+  -Body '{"city":"Bengaluru","diet":"veg","defaultBudgetInr":500,"allergens":["peanuts"]}'
+
+# 6. Create two evaluator tokens (public endpoint, no API key)
+$t1 = (Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/eval/token" `
+  -ContentType "application/json" `
+  -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}').token
+$t2 = (Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/eval/token" `
+  -ContentType "application/json" `
+  -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}').token
+
+# 7-8. Access evaluator profiles & verify distinct isolated userIds
+$p1 = Invoke-RestMethod -Method Get -Uri "http://localhost:4000/api/profile" -Headers @{ Authorization = "Bearer $t1" }
+$p2 = Invoke-RestMethod -Method Get -Uri "http://localhost:4000/api/profile" -Headers @{ Authorization = "Bearer $t2" }
+$p1.profile.userId -ne $p2.profile.userId
+
+# 9. Log out normal user session
+Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
+  -Headers @{ Origin = "http://localhost:3000" } -WebSession $webSession
+```
+
 ## Feature Status Checklist
 
 - [x] Phase 0 — Repository & dataset audit
 - [x] Phase 1A — Workspace, tooling, shared schemas, API/Web shells, docs
 - [x] Phase 1B — Neon PostgreSQL, Drizzle schema, migrations, idempotent seeding & verification
-- [ ] Phase 2 — Better Auth, `POST /api/eval/token`, Commerce API & guardrails
+- [x] Phase 2A — Better Auth, `POST /api/eval/token`, profile API, user isolation & tests
+- [ ] Phase 2B — Commerce API & M5 deterministic guardrails
 - [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 4 — Genie chat UI, Gemini via Vercel AI SDK, SSE tool traces
 - [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E

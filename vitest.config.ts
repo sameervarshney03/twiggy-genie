@@ -14,7 +14,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["packages/**/src/**/*.test.ts", "apps/**/src/**/*.test.ts", "tests/**/*.test.ts"],
-    exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**"],
+    exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**", "**/*.integration.test.ts"],
     restoreMocks: true,
     clearMocks: true,
   },
