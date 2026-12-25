@@ -18,6 +18,7 @@
     "typecheck": "pnpm run build:packages && pnpm -r typecheck",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "mcp:smoke": "pnpm run build:packages && pnpm --filter @twiggy/api exec tsx src/mcp/smoke.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:check": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:check",

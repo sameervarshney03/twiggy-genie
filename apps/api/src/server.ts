@@ -115,7 +115,7 @@ function shutdown(signal: string): void {
 
 server.listen(env.PORT, () => {
   logger.info(
-    { port: env.PORT, env: env.NODE_ENV, webOrigin: env.WEB_ORIGIN },
+    { port: env.PORT, env: env.NODE_ENV, webOrigin: env.WEB_ORIGIN, mcpEndpoint: "/mcp" },
     "twiggy-api listening",
   );
 });

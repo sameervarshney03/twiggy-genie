@@ -183,3 +183,24 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** The official brief requires `cancel_order` but does not define an exact cutoff.
 - **Decision:** Allow cancellation only during `PLACED` and `ACCEPTED` (reconciled inside a locked transaction prior to cancellation). Reject in `PREPARING`, `OUT_FOR_DELIVERY`, and `DELIVERED`. Repeated cancellation on an already-cancelled order is idempotent.
 - **Consequences:** Prevents racing cancellations after kitchen prep begins.
+
+## ADR-027: Stateless Streamable HTTP MCP Transport & Per-Request Server Instances
+
+- **Status:** Accepted (Implemented in Phase 3)
+- **Context:** Remote MCP server at `/mcp` must authenticate per-user bearer tokens, scale cleanly across restarts, and guarantee zero cross-user state leakage between concurrent clients.
+- **Decision:** Mount `@modelcontextprotocol/sdk@1.32.3` `StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })` at `POST /mcp`, return `405` on `GET`/`DELETE`, authenticate strictly via `Authorization: Bearer <token>` (zero cookie fallback), delete `req.auth` before handing the request to the SDK transport, and instantiate/close a fresh `McpServer` bound to `auth.userId` on every request.
+- **Consequences:** Zero in-memory session state, clean crash resilience, zero cross-user state sharing, and full compatibility with official MCP clients.
+
+## ADR-028: Cart Action Multiplexing Under Exact 8 Mandated MCP Tools
+
+- **Status:** Accepted (Implemented in Phase 3)
+- **Context:** The hackathon contract forbids renaming or adding extra tool names beyond the 8 mandated tools, while users need to add, set quantity, swap dishes atomically, remove items, and clear carts.
+- **Decision:** Multiplex explicit typed `mode` values (`"add"` default, `"set"`, `"replace"`, `"remove"`, `"clear"`) on `add_to_cart` with strict Zod validation and clear parameter rules.
+- **Consequences:** Preserves the exact 8-tool surface while supporting full multi-turn cart editing.
+
+## ADR-029: Flat Object Output Schemas & Structured `ADDITIONAL_CONFIRMATION_REQUIRED` Challenge
+
+- **Status:** Accepted (Implemented in Phase 3)
+- **Context:** MCP requires tool `outputSchema` JSON Schemas to have `type: "object"`, and `place_order` must return both `ORDER_CREATED` and round-1 high-value/default-budget `ADDITIONAL_CONFIRMATION_REQUIRED` challenges without dropping the round-2 `confirmation_id`.
+- **Decision:** Define `place_order`'s output as a flat object schema discriminated by `status` (`ORDER_CREATED` | `ADDITIONAL_CONFIRMATION_REQUIRED`) and `orderCreated` boolean, returning round-1 challenges with `isError: false`, `requiresUserApproval: true`, and the replacement round-2 `confirmation_id`.
+- **Consequences:** Broad MCP client/Inspector compatibility and lossless propagation of separate human approval rounds.

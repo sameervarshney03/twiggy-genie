@@ -2,19 +2,20 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 2C (Cart, Confirmations, Checkout & Order Lifecycle Implemented)
+## Current Status — Phase 3 (Authenticated Remote MCP Server Implemented)
 
 Implemented and verified so far:
 
 - pnpm monorepo workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`)
-- Shared domain constants, allergen normalization, catalogue schemas, and Zod contracts (`packages/shared`)
-- Neon PostgreSQL 18.7 data layer with Drizzle ORM, 13 tables, reviewed SQL migration (`packages/db/drizzle/0000_married_jack_murdock.sql`), pooled/direct clients, idempotent transactional seeder, and full SHA-256 catalogue verifier (`packages/db`)
+- Shared domain constants, allergen normalization, catalogue schemas, guardrails, ETA, and Zod contracts (`packages/shared`)
+- Neon PostgreSQL 18.7 data layer with Drizzle ORM, 13 tables, reviewed SQL migrations (`0000_married_jack_murdock.sql` and `0001_low_electro.sql` — both verified applied on primary & testing databases), pooled/direct clients, idempotent transactional seeder, and full SHA-256 catalogue verifier (`packages/db`)
 - Seeded & verified official catalogue: **120 restaurants** (`R001`–`R120`), **3,000 dishes** (`D0001`–`D3000`), `9` closed restaurants, `430` zero-spice dishes, `0` orphan FKs, `0` mismatches
-- Express 4 API (`apps/api`) with `GET /health`, Better Auth 1.7.32 email/password sessions (`/api/auth/*`), `POST /api/eval/token` (public, opaque SHA-256 hashed 32-byte CSPRNG tokens), `GET/PATCH /api/profile`, unified `requireAuth` middleware, CORS/origin checks, security headers, IP rate limiter, and redacting Pino logger
+- Express 4 API (`apps/api`) with `GET /health`, Better Auth 1.7.32 email/password sessions (`/api/auth/*`), `POST /api/eval/token`, `GET/PATCH /api/profile`, unified `requireAuth`, Commerce Catalogue API, Cart/Confirmation/Checkout/Order Lifecycle API
+- Authenticated remote **MCP server at `/mcp`** using `@modelcontextprotocol/sdk@1.32.3` (stateless Streamable HTTP, bearer-only auth, exact 8 mandated tools with strict input/output schemas and annotations) — see [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) and [docs/MCP_SETUP.md](./docs/MCP_SETUP.md)
 - Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
-- ESLint 9, Prettier, TypeScript strict mode, offline Vitest unit/HTTP suite (`50/50` passed), and isolated Neon branch live integration tests (`2/2` passed, `0` skipped, `7.71s`)
+- ESLint 9, Prettier, TypeScript strict mode, offline Vitest suite, isolated Neon branch live integration tests, and `pnpm mcp:smoke`
 
-> **Not yet implemented:** Remote MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
+> **Not yet implemented:** Gemini agent orchestration, SSE chat streaming, final frontend UI, Playwright E2E tests, full 40-intent evaluation harness, and deployment.
 
 ## Prerequisites
 
@@ -60,7 +61,8 @@ _(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require 
 | `pnpm lint`             | Run ESLint across the workspace                                      |
 | `pnpm typecheck`        | Build internal packages, then typecheck all workspace packages       |
 | `pnpm test`             | Run offline Vitest unit and HTTP tests                               |
-| `pnpm test:integration` | Run live DB auth tests (requires isolated `TEST_DATABASE_URL`)       |
+| `pnpm test:integration` | Run live DB + MCP SDK tests (requires isolated `TEST_DATABASE_URL`)  |
+| `pnpm mcp:smoke`        | Run end-to-end MCP smoke script against isolated `TEST_DATABASE_URL` |
 | `pnpm format`           | Format files with Prettier                                           |
 | `pnpm format:check`     | Verify Prettier formatting                                           |
 | `pnpm db:check`         | Read-only connectivity & preflight schema check                      |
@@ -158,17 +160,17 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 2A — Better Auth, `POST /api/eval/token`, profile API, user isolation & tests
 - [x] Phase 2B — Commerce Catalogue API, deterministic search, Haversine ETA & M5 guardrails
 - [x] Phase 2C — Cart mutations, two-round confirmations, checkout & order lifecycle simulator
-- [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
-- [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
+- [x] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 4 — Genie chat UI, Gemini via Vercel AI SDK, SSE tool traces
 - [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E
 - [ ] Phase 6 — Polish, bonus targets, deployment
 
-## Official Contract (Targets for Phases 2–3)
+## Official Contract (Implemented)
 
 - `POST /api/eval/token` → creates an isolated user and returns `{ "token": "..." }`
-- Remote MCP endpoint: `/mcp` (Streamable HTTP, per-user bearer auth)
+- Remote MCP endpoint: `/mcp` (stateless Streamable HTTP, per-user bearer auth only)
 - Exact tool names: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+- Full schemas & setup: [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) · [docs/MCP_SETUP.md](./docs/MCP_SETUP.md)
 
 ## Known Limitations
 

@@ -10,6 +10,7 @@ import { type CartService } from "./commerce/cart-service.js";
 import { type CatalogueService } from "./commerce/catalogue-service.js";
 import { type CheckoutOrderService } from "./commerce/checkout-order-service.js";
 import { createLogger } from "./config/logger.js";
+import { createMcpRouter } from "./mcp/mcp-router.js";
 import { createErrorHandler, HttpError, notFoundHandler } from "./middleware/error-handler.js";
 import { createIpRateLimiter } from "./middleware/rate-limit.js";
 import { createCommerceRouter } from "./routes/commerce.js";
@@ -30,6 +31,7 @@ export interface CreateAppOptions {
   catalogueService?: CatalogueService;
   cartService?: CartService;
   checkoutOrderService?: CheckoutOrderService;
+  mcpAllowedOrigins?: readonly string[];
 }
 
 /**
@@ -46,6 +48,7 @@ export function createApp(options: CreateAppOptions): Express {
     catalogueService,
     cartService,
     checkoutOrderService,
+    mcpAllowedOrigins,
   } = options;
   const isTest = env.NODE_ENV === "test";
   const isProduction = env.NODE_ENV === "production";
@@ -69,7 +72,15 @@ export function createApp(options: CreateAppOptions): Express {
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "Accept",
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+        "Last-Event-ID",
+      ],
+      exposedHeaders: ["Mcp-Session-Id", "MCP-Protocol-Version", "WWW-Authenticate"],
     }),
   );
 
@@ -133,6 +144,19 @@ export function createApp(options: CreateAppOptions): Express {
     if (cartService && checkoutOrderService) {
       app.use(createOrderCartRouter({ cartService, checkoutOrderService, requireAuth }));
     }
+  }
+
+  if (evalTokenService && catalogueService && cartService && checkoutOrderService) {
+    app.use(
+      createMcpRouter({
+        allowedOrigins: mcpAllowedOrigins ?? [env.WEB_ORIGIN],
+        evalTokenService,
+        catalogueService,
+        cartService,
+        checkoutOrderService,
+        logger,
+      }),
+    );
   }
 
   app.use(notFoundHandler);

@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phases 1A, 1B, 2A, 2B, and 2C** (workspace, Neon Drizzle schema + migration `0000` on prod & `0001` on isolated test branch, auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, and cancellation) are **implemented**. Remote `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
+> **Status note:** **Phases 1A, 1B, 2A, 2B, 2C, and 3** (workspace, Neon Drizzle schema + migrations `0000` & `0001` verified on primary & testing DBs, auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, cancellation, and authenticated remote Streamable HTTP MCP server at `/mcp`) are **implemented**. Gemini agent orchestration, SSE chat streaming, final web UI, and deployments remain **planned**.
 
 ## System Architecture (Planned End State)
 
@@ -225,48 +225,47 @@ stateDiagram-v2
 
 _Trust boundary:_ Server enforces confirmation state, snapshot integrity, and separate round-2 challenges; actual affirmative human consent MUST be gathered by the Genie agent / external MCP client.
 
-## Planned MCP Request Flow (`POST /mcp`, Phase 3)
+## Remote MCP Server Architecture (Implemented, Phase 3)
+
+Stateless Streamable HTTP MCP server mounted at `POST /mcp` (`@modelcontextprotocol/sdk@1.32.3`). Every request authenticates strictly via `Authorization: Bearer <token>` (no cookie fallback), validates `Origin` (403 on untrusted browser origins; non-browser MCP clients allowed), spawns a fresh request-scoped `McpServer` + `StreamableHTTPServerTransport`, deletes `req.auth` before handing the request to the SDK transport, and closes both server & transport on `res.on("close")`.
 
 ```mermaid
 sequenceDiagram
-  participant Client as MCP Client / Genie Agent
-  participant Auth as Bearer Token Resolver
-  participant MCP as Streamable HTTP /mcp
-  participant Svc as Commerce + Guardrail Service
-  participant DB as PostgreSQL
+  participant Client as MCP Client / Inspector / Genie Agent
+  participant Router as mcp-router.ts (/mcp)
+  participant EvalAuth as evalTokenService (SHA-256)
+  participant Server as Per-Request McpServer (8 exact tools)
+  participant Svc as Existing Commerce Services
+  participant DB as Neon PostgreSQL
 
-  Client->>MCP: POST /mcp (Authorization: Bearer <token>, JSON-RPC)
-  MCP->>Auth: Verify session or hashed opaque eval token
-  Auth->>DB: Load isolated user + dietary profile
-  Auth-->>MCP: Authenticated context (userId, profile)
-  MCP->>Svc: Validate tool input schema (Zod) & execute
-  Svc->>DB: User-scoped query / deterministic guardrail check
-  DB-->>Svc: Result or constraint violation
-  Svc-->>MCP: Structured output (never trusts restaurant text)
-  MCP-->>Client: JSON-RPC tool response
+  Client->>Router: POST /mcp (Authorization: Bearer <token>, JSON-RPC initialize / tools/list / tools/call)
+  Router->>Router: Verify Origin allowlist (403 if untrusted browser Origin)
+  Router->>EvalAuth: Hash bearer token & verify exists, not revoked, not expired (401 otherwise, NO cookie fallback)
+  EvalAuth-->>Router: Request-scoped AuthIdentity { userId, authType: "eval_token" }
+  Router->>Server: createTwiggyMcpServer({ auth, services }) + StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+  Server->>Svc: Validate strict Zod inputSchema -> invoke shared service with bound userId
+  Svc->>DB: User-scoped query / transaction / deterministic M5 guardrails
+  DB-->>Svc: Result or conflict error
+  Svc-->>Server: Allowlisted DTO or HttpError (or round-2 challenge)
+  Server-->>Client: JSON-RPC response (content + validated structuredContent)
+  Router->>Server: Close transport & server on res.close
 ```
 
-## Planned Confirmation Sequence (Phase 3)
+### MCP Confirmation & Round-2 Challenge Transitions
 
 ```mermaid
-sequenceDiagram
-  participant Client as Agent / MCP Client
-  participant API as apps/api
-  participant DB as PostgreSQL
-
-  Client->>API: preview_order()
-  API->>DB: Verify open restaurant, diet, allergens, cart_version
-  API->>DB: Create expiring single-use confirmation_id (user + cart_version + total)
-  alt Total > INR 2000
-    API-->>Client: confirmation_id + requires_high_value_confirmation: true
-    Client->>API: Explicit user approval -> second confirmation round
-  else Total <= INR 2000
-    API-->>Client: confirmation_id + summary
-  end
-  Client->>API: place_order(confirmation_id)
-  API->>DB: BEGIN TX -> atomically consume unexpired confirmation matching user & cart_version -> insert order -> clear cart -> COMMIT
-  API-->>Client: Order receipt (PLACED)
+stateDiagram-v2
+  [*] --> CartReady: add_to_cart (persists active_constraints, bumps cartVersion)
+  CartReady --> Round1Pending: preview_order (readOnlyHint=false, 5m TTL, invalidates prior PENDING)
+  Round1Pending --> OrderCreated: place_order(R1) when <= INR 2000 & <= defaultBudget
+  Round1Pending --> Round2Pending: place_order(R1) when > INR 2000 or > defaultBudget (returns ADDITIONAL_CONFIRMATION_REQUIRED, orderCreated=false, invalidates R1)
+  Round2Pending --> OrderCreated: Human approves -> place_order(R2)
+  Round1Pending --> Invalidated: Cart edited / expired / price changed
+  Round2Pending --> Invalidated: Cart edited / expired / price changed
+  OrderCreated --> [*]
 ```
+
+Full tool schemas and setup instructions: [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) and [docs/MCP_SETUP.md](./docs/MCP_SETUP.md).
 
 ## Planned Agent Architecture (Phase 4)
 

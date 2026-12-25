@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 2C — Cart Management, Secure Confirmations, Transactional Checkout & Order Lifecycle Simulation
-- **Next Phase:** Phase 3 — Authenticated Streamable HTTP MCP Server (`/mcp`, 8 exact tools)
+- **Current Phase Completed:** Phase 3 — Authenticated Remote MCP Server (`/mcp`, stateless Streamable HTTP)
+- **Next Phase:** Phase 4 — Genie Web UI, Gemini Agent via Vercel AI SDK & SSE Tool Traces
 
 ## Mandatory Requirements (M1–M6)
 
@@ -61,28 +61,35 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Authenticated REST endpoints: `GET /api/restaurants`, `GET /api/restaurants/:restaurantId`, `GET /api/restaurants/:restaurantId/menu`, `GET /api/dishes/search`.
   - Offline unit/HTTP tests + live Neon integration tests (`commerce-flow.integration.test.ts`).
 
-- **Phase 2C (Implemented; migration `0001` applied to isolated test branch only):**
+- **Phase 2C (Implemented; migrations `0000` & `0001` verified on both primary & testing DBs):**
   - Additive migration `0001_low_electro.sql` (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`).
   - Persistent order-level narrowing constraints (omitted fields preserved; relaxing non-profile limits requires `reviseExisting: true`; permanent profile diet/allergens never weakened).
   - Transactional `CartService` (`GET/POST/PATCH/DELETE /api/cart*`): add/set mode, atomic replace, single-restaurant policy, `cart_version` bumping + pending preview invalidation, `expectedCartVersion` optimistic concurrency.
   - Transactional `CheckoutOrderService` (`POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/:orderId`, `GET /api/orders/:orderId/track`, `POST /api/orders/:orderId/cancel`): canonical SHA-256 snapshot digest, 5-min TTL, server-enforced two-round challenge (`>INR 2,000` / `>defaultBudget`, NO bypass boolean), global lock ordering, immutable `order_items` snapshots, restart-safe lazy lifecycle simulator (`0s/15s/30s/60s/90s`), cancellation cutoff (`PLACED`/`ACCEPTED` only).
-  - Pending manual prod migration before running Phase 2C API against production DB: `pnpm db:migrate`.
+
+- **Phase 3 (Implemented — authenticated remote MCP server at `/mcp`):**
+  - Installed `@modelcontextprotocol/sdk@1.32.3` in `@twiggy/api` (compatible with workspace `zod@3.25.76`).
+  - Implemented `apps/api/src/mcp/mcp-schemas.ts`, `mcp-errors.ts`, `mcp-server.ts`, `mcp-router.ts`, and `smoke.ts` (`pnpm mcp:smoke`).
+  - Stateless Streamable HTTP (`POST /mcp`, `sessionIdGenerator: undefined`, `enableJsonResponse: true`; `GET`/`DELETE` return `405`).
+  - Bearer-only auth (`Authorization: Bearer <token>`, **zero cookie fallback**), untrusted browser `Origin` rejected (`403`), fresh per-request `McpServer` + transport bound to verified `req.auth.userId`, cleaned up on response close.
+  - Exact 8 mandated tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) with strict `.strict()` input schemas, object output schemas, accurate annotations (`preview_order` is `readOnlyHint: false`), and structured `ADDITIONAL_CONFIRMATION_REQUIRED` challenge handling in `place_order` (`orderCreated: false`, replacement round-2 `confirmation_id` preserved, never auto-retried).
+  - Full contract & setup docs: `docs/MCP_CONTRACT.md`, `docs/MCP_SETUP.md`.
 
 ### Pending
 
-- **Phase 3:** Authenticated Streamable HTTP MCP server at `/mcp` (exact 8 tools).
 - **Phase 4:** Genie web UI, auth UI, Gemini agent via Vercel AI SDK connected to `/mcp`, SSE streaming + tool traces.
 - **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.
 - **Phase 6:** Polish, bonus targets, deployment.
 
 ## Current Notes & Blockers
 
-- Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. Continue monitoring during Phase 3 MCP / Phase 4 AI SDK work.
-- Production DB still at migration `0000_married_jack_murdock.sql`; run `pnpm db:migrate` manually when ready to deploy additive `0001_low_electro.sql` (already applied to the isolated Neon testing branch).
+- Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. Continue monitoring during Phase 4 AI SDK work.
+- Read-only check confirmed both migrations (`0000` and `0001_low_electro.sql`) and all Phase 2C columns (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`) are applied on the primary DB as well as the isolated testing branch.
 - `GOOGLE_GENERATIVE_AI_API_KEY` is present in local `.env` (never inspected or logged; used starting Phase 4).
+- Manual MCP Inspector GUI check was not executed during Phase 3; automated verification uses real `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport`.
 
 ## Resuming Work in a New Conversation
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Begin at **Phase 3** without re-scaffolding earlier phases.
+3. Begin at **Phase 4** without re-scaffolding earlier phases.

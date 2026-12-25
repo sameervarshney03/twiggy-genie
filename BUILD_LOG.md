@@ -99,3 +99,23 @@ Chronological log of actual completed work and executed verification commands. O
   - `pnpm build`: passed across all 4 packages.
   - `pnpm db:verify`: passed on production DB (`120` restaurants, `3,000` dishes, `9` closed, `430` zero-spice, `0` mismatches; production DB still at migration `0000` until user runs `pnpm db:migrate`).
   - Removed unused `dishes` import in `checkout-order-service.ts` caught by ESLint, then re-verified lint/typecheck/build clean.
+
+## 2026-12-25 (IST) — Phase 3: Authenticated Remote MCP Server (`/mcp`)
+
+- Checked primary DB read-only: confirmed both migrations (`0000` and `0001_low_electro.sql`) and all Phase 2C columns (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`) are applied on `DATABASE_URL`.
+- Installed `@modelcontextprotocol/sdk@1.32.3` in `@twiggy/api` (peer `zod: ^3.25 || ^4.0` — compatible with workspace `zod@3.25.76`).
+- Implemented stateless Streamable HTTP MCP layer reusing existing Phase 2B/2C services:
+  - `apps/api/src/mcp/mcp-schemas.ts` — strict Zod `.strict()` input schemas and flat object output schemas for exactly the 8 mandated tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
+  - `apps/api/src/mcp/mcp-errors.ts` — sanitized `HttpError` and `INTERNAL_ERROR` formatting (zero stack/SQL/token leaks).
+  - `apps/api/src/mcp/mcp-server.ts` — per-request `McpServer` bound to verified `auth.userId`, accurate annotations (`preview_order` has `readOnlyHint: false`), multiplexed `add_to_cart` modes (`add`/`set`/`replace`/`remove`/`clear`), lossless `ADDITIONAL_CONFIRMATION_REQUIRED` round-2 challenge in `place_order`.
+  - `apps/api/src/mcp/mcp-router.ts` — bearer-only auth (`401` + `WWW-Authenticate: Bearer`, zero cookie fallback), `Origin` allowlist (`403`), `405` on `GET`/`DELETE`, `delete req.auth` isolation before handing request to SDK transport, transport/server cleanup on `res.close`.
+  - `apps/api/src/mcp/smoke.ts` + root `pnpm mcp:smoke` script (guarded by `assertIsolatedTestDatabaseUrl`).
+  - Wired `/mcp` and MCP CORS headers (`Mcp-Session-Id`, `MCP-Protocol-Version`, `Last-Event-ID`, `WWW-Authenticate`) in `apps/api/src/app.ts` and logged `mcpEndpoint: "/mcp"` in `apps/api/src/server.ts`.
+- Added offline tests (`apps/api/src/mcp/mcp-unit.test.ts`, 6 tests) and live SDK end-to-end integration tests (`apps/api/src/integration/mcp-flow.integration.test.ts`, Scenarios A–G, 7 tests).
+- Created `docs/MCP_CONTRACT.md` and `docs/MCP_SETUP.md`; updated `README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `DECISIONS.md` (ADRs 027–029), `docs/WALKTHROUGH_PREP.md` (13 MCP walkthrough Q&As), `BUILD_LOG.md`, and `AI_USAGE.md`.
+- Verification results:
+  - `pnpm typecheck`: exited `0` across all 4 packages.
+  - `pnpm test`: **9 test files passed, 97/97 offline tests passed** (`3.28s`).
+  - `pnpm test:integration` (isolated Neon branch): **4 test files passed, 16/16 live tests passed, 0 skipped** (`126.27s`), including all 7 MCP Scenarios A–G (`54469ms`) over real `StreamableHTTPClientTransport`.
+  - `pnpm mcp:smoke` (isolated Neon branch): **passed** (`toolsCount: 8`, `searchMatches: 18`, `standardOrderStatus: "ORDER_CREATED"`, `standardCancelStatus: "CANCELLED"`, `highValueTotalInr: 2058`, `highValueRound1Status: "ADDITIONAL_CONFIRMATION_REQUIRED"`, `highValueRound1OrderCreated: false`, `highValueRound2Status: "ORDER_CREATED"`, `highValueRound2OrderCreated: true`).
+  - Format, lint, build, `db:verify`, and `git status` recorded after final check.

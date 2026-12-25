@@ -262,3 +262,59 @@ The order lifecycle simulator (`0s/15s/30s/60s/90s`) computes status from persis
 ### 11. What is the difference between a valid server confirmation and actual human consent?
 
 The server can prove _state_ (unexpired, unconsumed, separate round-2 challenge issued), **not** that a human typed "yes." The future Genie agent and external MCP clients are strictly responsible for obtaining fresh affirmative human approval before submitting each confirmation ID.
+
+---
+
+## Remote MCP Server Concepts (Phase 3)
+
+### 1. What is MCP?
+
+The Model Context Protocol (MCP) is an open JSON-RPC standard that lets AI assistants and external clients discover and invoke typed tools over a uniform interface (`initialize`, `tools/list`, `tools/call`) instead of brittle custom prompt formats.
+
+### 2. Why Streamable HTTP instead of stdio?
+
+`stdio` only works for local child processes on the same machine. Streamable HTTP exposes `/mcp` over HTTPS so remote automated evaluators, MCP Inspector, and our deployed web agent can authenticate per user and invoke the exact same server.
+
+### 3. Why stateless MCP?
+
+With `sessionIdGenerator: undefined`, there is no sticky in-memory session map to lose on restarts or leak across users. Every `POST /mcp` request carries its own bearer token and reads/writes durable state (carts, confirmations, orders) in PostgreSQL.
+
+### 4. Why avoid shared mutable per-user state?
+
+Sharing a single `McpServer` or global `currentUser` variable across concurrent requests risks leaking User A's cart or confirmations to User B. Creating a fresh `McpServer` per request bound to the verified `auth.userId` closure makes cross-user leakage structurally impossible.
+
+### 5. Why use the official MCP TypeScript SDK?
+
+Hand-rolling JSON-RPC envelopes, protocol version negotiation, capability discovery, Zod-to-JSON-Schema generation, and error codes invites subtle client incompatibilities. `@modelcontextprotocol/sdk@1.32.3` implements the official spec natively.
+
+### 6. Why must MCP reuse existing commerce services?
+
+Duplicating diet, allergen, ETA, cart, or checkout logic inside MCP handlers causes silent drift between REST, MCP, and Genie. Thin tool handlers delegate directly to `CatalogueService`, `CartService`, and `CheckoutOrderService`.
+
+### 7. Why never accept `userId` as an MCP tool argument?
+
+An LLM or prompt-injected description could pass a victim's `userId`. All tool schemas use `.strict()` Zod objects omitting identity fields; `userId` comes strictly from the verified `Authorization: Bearer <token>` header.
+
+### 8. Why do `search_restaurants` and `add_to_cart` have different constraint responsibilities?
+
+`search_restaurants` is strictly read-only (safe to call repeatedly for exploration). Extra hard constraints stated by the user (e.g., `"no peanuts"`, `"under ₹300"`) must be attached to `add_to_cart` (or `preview_order`) so they persist in `carts.active_constraints` through checkout.
+
+### 9. Why is `preview_order` not purely read-only?
+
+`preview_order` creates a new persisted `order_confirmations` row in PostgreSQL and invalidates prior `PENDING` previews for the cart. That is why its MCP annotation explicitly sets `readOnlyHint: false`.
+
+### 10. How does `place_order` handle high-value challenges?
+
+On round 1 for totals `> INR 2,000` (or `> defaultBudgetInr`), `place_order` invalidates round 1, creates a round-2 confirmation, creates **zero** orders, and returns `status: "ADDITIONAL_CONFIRMATION_REQUIRED"` with `orderCreated: false` and the new round-2 `confirmation_id`. The caller must obtain fresh human approval before resubmitting — never auto-retry.
+
+### 11. Why does the server reject missing or invalid bearer tokens without cookie fallback?
+
+Accepting a browser cookie when a bearer header is missing or malformed could authenticate an MCP call as the wrong user (confused deputy / CSRF risk). `/mcp` enforces `Authorization: Bearer <token>` exclusively and returns `401` with `WWW-Authenticate: Bearer`.
+
+### 12. Why test `/mcp` with a real MCP SDK client?
+
+Unit tests with direct function calls never exercise HTTP routing, CORS/Origin checks, JSON-RPC framing, `tools/list` schema serialization, or transport cleanup. Connecting a real `Client` + `StreamableHTTPClientTransport` verifies true external MCP client compatibility.
+
+### 13. How will the Genie web app authenticate to the same MCP server? _(Planned Phase 4)_
+
+The backend agent orchestration layer will resolve or mint a short-lived, user-bound internal bearer credential linked to the authenticated Better Auth user ID (never substituting synthetic eval users) so Genie runs through the exact same `/mcp` server and guardrails.
