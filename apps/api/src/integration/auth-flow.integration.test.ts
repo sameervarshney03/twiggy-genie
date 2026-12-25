@@ -24,25 +24,23 @@ import {
 import { createDrizzleProfileRepository, createProfileService } from "../auth/profile-service.js";
 import { hashBearerToken } from "../auth/token-crypto.js";
 import { parseRuntimeEnv, type RuntimeEnv } from "../config/env.js";
+import { assertIsolatedTestDatabaseUrl } from "./test-db-guard.js";
 
 /**
  * Live PostgreSQL authentication integration harness.
  *
- * SAFETY GUARD: Skips cleanly unless RUN_DB_INTEGRATION_TESTS=true AND an
- * explicit TEST_DATABASE_URL (or ALLOW_INTEGRATION_CLEANUP_ON_DATABASE_URL=true)
- * is provided. Only deletes the exact synthetic user IDs created during this test run.
- * NEVER truncates or modifies catalogue tables.
+ * SAFETY POLICY:
+ * - Skips only when RUN_DB_INTEGRATION_TESTS !== "true".
+ * - When RUN_DB_INTEGRATION_TESTS === "true", STRICTLY requires a distinct, valid
+ *   TEST_DATABASE_URL (normalized against both DATABASE_URL and DIRECT_URL, stripping
+ *   Neon `-pooler` suffixes). Fails loudly rather than falling back to DATABASE_URL.
+ * - Only deletes the exact synthetic user IDs created during this test run.
+ * - Never truncates tables or modifies catalogue records.
  */
 loadRootEnv();
 
-const shouldRun = process.env.RUN_DB_INTEGRATION_TESTS === "true";
-const testDbUrl =
-  process.env.TEST_DATABASE_URL ||
-  (process.env.ALLOW_INTEGRATION_CLEANUP_ON_DATABASE_URL === "true"
-    ? process.env.DATABASE_URL
-    : undefined);
-
-const runSuite = shouldRun && Boolean(testDbUrl) ? describe : describe.skip;
+const integrationRequested = process.env.RUN_DB_INTEGRATION_TESTS === "true";
+const runSuite = integrationRequested ? describe : describe.skip;
 
 runSuite("live PostgreSQL authentication & isolation flows", () => {
   const createdUserIds: string[] = [];
@@ -52,11 +50,17 @@ runSuite("live PostgreSQL authentication & isolation flows", () => {
   let app!: Express;
 
   beforeAll(() => {
+    const isolatedTestDbUrl = assertIsolatedTestDatabaseUrl({
+      TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
+      DATABASE_URL: process.env.DATABASE_URL,
+      DIRECT_URL: process.env.DIRECT_URL,
+    });
+
     env = parseRuntimeEnv({
       ...process.env,
       NODE_ENV: "test",
       LOG_LEVEL: "silent",
-      DATABASE_URL: testDbUrl,
+      DATABASE_URL: isolatedTestDbUrl,
       BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? crypto.randomBytes(32).toString("hex"),
       BETTER_AUTH_URL: process.env.BETTER_AUTH_URL ?? "http://localhost:4000",
       WEB_ORIGIN: process.env.WEB_ORIGIN ?? "http://localhost:3000",

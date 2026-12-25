@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder) and **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding) are **implemented and verified**. Auth endpoints, `/api/eval/token`, Commerce REST API, `/mcp`, Gemini agent, SSE streaming, and deployments remain **planned**.
+> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder), **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding), and **Phase 2A** (Better Auth `/api/auth/*`, `POST /api/eval/token`, `GET/PATCH /api/profile`, unified `requireAuth` middleware, and isolated Neon branch integration tests — `2/2` passed) are **complete and verified**. Commerce REST API, `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
 
 ## System Architecture (Planned End State)
 

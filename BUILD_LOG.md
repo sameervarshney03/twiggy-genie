@@ -41,3 +41,26 @@ Chronological log of actual completed work and executed verification commands. O
 - Implemented Better Auth integration (mounted at `/api/auth/*` before `express.json()`), reserved-domain signup block (`@eval.twiggy-genie.invalid`), opaque CSPRNG SHA-256 hashed eval token service (atomic transaction), profile service (explicit projections, allergen preservation, coordinate pairing, completeness), unified `requireAuth` middleware (no invalid-bearer fallback, conflicting credential rejection), IP rate limiter (`120/min`), and `POST /api/eval/token` + `GET/PATCH /api/profile` routes.
 - Added offline unit/HTTP tests (`apps/api/src/auth/auth.test.ts`) and isolated live PostgreSQL integration test harness (`apps/api/src/integration/auth-flow.integration.test.ts`).
 - Updated docs (`README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `BUILD_LOG.md`, `AI_USAGE.md`, `docs/WALKTHROUGH_PREP.md`, `.env.example`).
+- Fixed 3 real bugs caught during verification:
+  1. Re-exported Drizzle query operators (`and`, `asc`, `desc`, `eq`, `inArray`, `sql`) from `@twiggy/db` to eliminate duplicate pnpm `drizzle-orm` instance type mismatches in `@twiggy/api`.
+  2. Expanded Pino redaction paths in `apps/api/src/config/logger.ts` to redact both top-level keys (`token`, `password`, etc.) and nested paths (`*.token`, `*.password`, etc.).
+  3. Moved integration test setup inside `beforeAll` so `pnpm test:integration` skips cleanly when disabled instead of throwing at module load time.
+- Committed as `88b2931` (`feat(auth): implement authentication and evaluation token foundation with integration tests pending`).
+
+## 2026-12-25 (IST) — Phase 2A Independent Review, Safety Hardening & Verification
+
+- Resumed Phase 2A verification in Antigravity after server restart / quota reset (no Codex edits occurred).
+- Reviewed Better Auth Express 4 mounting order, cookie config, origin validation, token crypto, profile partial update logic, `requireAuth` no-fallback/conflict behavior, and Pino redaction.
+- Hardened `apps/api/src/integration/auth-flow.integration.test.ts` with `apps/api/src/integration/test-db-guard.ts`: removed `ALLOW_INTEGRATION_CLEANUP_ON_DATABASE_URL` fallback to `DATABASE_URL`, added normalized Neon endpoint comparison (stripping `-pooler.` suffix, normalizing port and database name) against both `DATABASE_URL` and `DIRECT_URL`, and enforced loud failure when `RUN_DB_INTEGRATION_TESTS=true` without a distinct `TEST_DATABASE_URL`.
+- Added 6 offline unit tests in `apps/api/src/integration/test-db-guard.test.ts`.
+- Verified `.env` safely (keys & normalized hostnames only; zero secret values read/printed): `RUN_DB_INTEGRATION_TESTS` and `TEST_DATABASE_URL` were not yet configured during the automated check, so live DB integration tests waited for manual branch setup.
+- Updated stale status notes in `README.md`, `ARCHITECTURE.md`, `PROJECT_CONTEXT.md`, `AI_USAGE.md`, and `docs/WALKTHROUGH_PREP.md`.
+
+## 2026-12-25 (IST) — Phase 2A Live Integration Tests Passed (Manual Run on Isolated Neon Branch)
+
+- Developer manually ran `pnpm test:integration` against an isolated Neon testing branch:
+  - `Better Auth signup, duplicate rejection, login, session, profile, logout, and reserved-domain block`: **PASSED (`3396ms`)**
+  - `Isolated evaluation user provisioning with hashed tokens and no password credentials`: **PASSED (`1608ms`)**
+  - Summary: **1 test file passed, 2 tests passed, 0 skipped (`7.71s`)**.
+- Phase 2A authentication implementation and existing integration tests are now complete.
+- Known issue retained: `better-call@1.4.6` declares peer `zod@^4.0.0` while workspace pins `zod@3.25.76`; passing these 2 integration tests does not rule out all possible compatibility edge cases.

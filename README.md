@@ -2,19 +2,19 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 1B (Database Layer Complete)
+## Current Status — Phase 2A Complete (Auth, Profiles & Eval Token API Verified)
 
 Implemented and verified so far:
 
 - pnpm monorepo workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`)
-- Shared domain constants, catalogue schemas, and Zod contracts (`packages/shared`)
+- Shared domain constants, allergen normalization, catalogue schemas, and Zod contracts (`packages/shared`)
 - Neon PostgreSQL 18.7 data layer with Drizzle ORM, 13 tables, reviewed SQL migration (`packages/db/drizzle/0000_married_jack_murdock.sql`), pooled/direct clients, idempotent transactional seeder, and full SHA-256 catalogue verifier (`packages/db`)
-- Seeded & verified official catalogue: **120 restaurants** (`R001`–`R120`), **3,000 dishes** (`D0001`–`D3000`), `9` closed restaurants, `430` zero-spice dishes, `0` orphan FKs, `0` mismatches after double seeding
-- Minimal Express 4 API shell with `GET /health`, JSON 404, security headers, CORS, and redacting Pino logger (`apps/api`)
+- Seeded & verified official catalogue: **120 restaurants** (`R001`–`R120`), **3,000 dishes** (`D0001`–`D3000`), `9` closed restaurants, `430` zero-spice dishes, `0` orphan FKs, `0` mismatches
+- Express 4 API (`apps/api`) with `GET /health`, Better Auth 1.7.32 email/password sessions (`/api/auth/*`), `POST /api/eval/token` (public, opaque SHA-256 hashed 32-byte CSPRNG tokens), `GET/PATCH /api/profile`, unified `requireAuth` middleware, CORS/origin checks, security headers, IP rate limiter, and redacting Pino logger
 - Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
-- ESLint 9, Prettier, TypeScript strict mode, and offline Vitest unit/integration tests
+- ESLint 9, Prettier, TypeScript strict mode, offline Vitest unit/HTTP suite (`50/50` passed), and isolated Neon branch live integration tests (`2/2` passed, `0` skipped, `7.71s`)
 
-> **Not yet implemented:** Authentication endpoints, eval token endpoint (`POST /api/eval/token`), Commerce API, MCP server (`/mcp`), Gemini agent, SSE streaming, Playwright E2E tests, and deployment.
+> **Not yet implemented:** Commerce API (restaurant search, menus, carts, orders), M5 deterministic ordering guardrails, MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
 
 ## Prerequisites
 
@@ -51,23 +51,24 @@ _(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require 
 
 ## Developer Scripts
 
-| Command             | Description                                                          |
-| ------------------- | -------------------------------------------------------------------- |
-| `pnpm dev`          | Build shared/db packages, then start web (`:3000`) and api (`:4000`) |
-| `pnpm dev:web`      | Build `@twiggy/shared`, then start Next.js dev server on `:3000`     |
-| `pnpm dev:api`      | Build internal packages, then start Express dev server on `:4000`    |
-| `pnpm build`        | Build all workspace packages in topological order                    |
-| `pnpm lint`         | Run ESLint across the workspace                                      |
-| `pnpm typecheck`    | Build internal packages, then typecheck all workspace packages       |
-| `pnpm test`         | Run offline Vitest unit and integration tests                        |
-| `pnpm format`       | Format files with Prettier                                           |
-| `pnpm format:check` | Verify Prettier formatting                                           |
-| `pnpm db:check`     | Read-only connectivity & preflight schema check                      |
-| `pnpm db:generate`  | Generate reviewed SQL migration files via Drizzle Kit                |
-| `pnpm db:migrate`   | Apply SQL migrations via `DIRECT_URL`                                |
-| `pnpm db:seed`      | Validate & transactionally upsert `data/raw/*.json` (idempotent)     |
-| `pnpm db:verify`    | Full SHA-256 normalized comparison of Neon DB vs `data/raw/*.json`   |
-| `pnpm db:studio`    | Open Drizzle Studio locally                                          |
+| Command                 | Description                                                          |
+| ----------------------- | -------------------------------------------------------------------- |
+| `pnpm dev`              | Build shared/db packages, then start web (`:3000`) and api (`:4000`) |
+| `pnpm dev:web`          | Build `@twiggy/shared`, then start Next.js dev server on `:3000`     |
+| `pnpm dev:api`          | Build internal packages, then start Express dev server on `:4000`    |
+| `pnpm build`            | Build all workspace packages in topological order                    |
+| `pnpm lint`             | Run ESLint across the workspace                                      |
+| `pnpm typecheck`        | Build internal packages, then typecheck all workspace packages       |
+| `pnpm test`             | Run offline Vitest unit and HTTP tests                               |
+| `pnpm test:integration` | Run live DB auth tests (requires isolated `TEST_DATABASE_URL`)       |
+| `pnpm format`           | Format files with Prettier                                           |
+| `pnpm format:check`     | Verify Prettier formatting                                           |
+| `pnpm db:check`         | Read-only connectivity & preflight schema check                      |
+| `pnpm db:generate`      | Generate reviewed SQL migration files via Drizzle Kit                |
+| `pnpm db:migrate`       | Apply SQL migrations via `DIRECT_URL`                                |
+| `pnpm db:seed`          | Validate & transactionally upsert `data/raw/*.json` (idempotent)     |
+| `pnpm db:verify`        | Full SHA-256 normalized comparison of Neon DB vs `data/raw/*.json`   |
+| `pnpm db:studio`        | Open Drizzle Studio locally                                          |
 
 ## Repository Structure
 
@@ -156,8 +157,9 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 ## Known Limitations
 
 - Raw dataset (`data/raw/`) is intentionally gitignored and must be present locally to run `pnpm db:seed` / `pnpm db:verify`.
+- Known peer dependency warning: `better-call@1.4.6` declares `zod@^4.0.0` while the workspace pins `zod@3.25.76`. Passing the 2 Phase 2A integration tests does not prove every compatibility edge case is resolved.
 - Verified Phase 0 dataset caveats preserved in DB: `430` dishes have `spice_level: 0` (README states `1–5`), `93` `Fish Fry` dishes lack a `fish` allergen tag, `8` restaurant descriptions contain prompt injections (preserved verbatim by hash), `"Spice House 7"` does not exist, and Pune has no `Paneer Biryani`. See [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md).
 
 ## AI Usage Summary
 
-AI tools assisted with requirements review (ChatGPT) and Phase 0/1A/1B audit & implementation (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.
+AI tools assisted with requirements review (ChatGPT) and Phase 0/1A/1B/2A audit, implementation, and verification (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.

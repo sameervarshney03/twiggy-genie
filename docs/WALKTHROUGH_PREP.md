@@ -147,3 +147,26 @@ Every protected route derives `userId` strictly from `req.auth` (verified creden
 ### 10. How will Genie authenticate to the same MCP server? _(Planned Phases 3–4)_
 
 The backend agent orchestration layer will authenticate requests to `/mcp` using the active user's verified per-user credential so Genie exercises the exact same tools, isolation boundaries, and deterministic guardrails as external evaluators.
+
+---
+
+## Integration Testing & Bugs Caught (Phase 2A Review)
+
+### Why run database integration tests?
+
+In-memory repositories validate business logic quickly, but only real PostgreSQL integration tests exercise Better Auth password hashing, HTTP cookie headers, `drizzleAdapter` SQL queries, unique constraints, foreign keys, and transaction rollback semantics end-to-end.
+
+### Why use an isolated Neon branch?
+
+Neon branches give a copy-on-write PostgreSQL database with identical schema on a **separate endpoint hostname**. Running mutating auth tests against a dedicated branch prevents accidental corruption of production/seeded records. Our `test-db-guard.ts` strips Neon's `-pooler.` suffix and compares normalized `(host, port, database)` against **both** `DATABASE_URL` and `DIRECT_URL` so a pooled alias cannot bypass the guard.
+
+### Why skipped tests must not count as passing
+
+A skipped test executes zero assertions. `pnpm test:integration` cleanly skips only when `RUN_DB_INTEGRATION_TESTS` is not `"true"` (and throws loudly if enabled without a distinct `TEST_DATABASE_URL`). On 2026-12-25, both integration tests were manually executed against an isolated Neon testing branch and passed (`2 passed, 0 skipped, 7.71s`: Better Auth full flow in `3396ms`, isolated eval provisioning in `1608ms`). Note: passing these two tests does **not** guarantee zero compatibility issues across all features — in particular, the `better-call@1.4.6` (`zod@^4.0.0`) vs workspace `zod@3.25.76` peer warning remains tracked as a known issue.
+
+### Genuine Bugs Discovered & Fixed in Phase 2A
+
+1. **Duplicate `drizzle-orm` pnpm instance mismatch:** `better-auth` brought an optional `kysely` peer variant of `drizzle-orm` into `@twiggy/api`, producing incompatible TypeScript private field types against `@twiggy/db`. _Fix:_ re-exported `and`, `asc`, `desc`, `eq`, `inArray`, and `sql` from `@twiggy/db` so downstream workspaces share one exact Drizzle instance.
+2. **Pino top-level secret redaction miss:** Redaction paths like `"*.token"` only matched nested properties, allowing top-level `{ token: "..." }` to print unredacted. _Fix:_ added both top-level keys (`"token"`, `"password"`, etc.) and nested paths (`"*.token"`, `"*.password"`, etc.) in `apps/api/src/config/logger.ts`.
+3. **Eager env parsing during integration test skip:** `auth-flow.integration.test.ts` called `parseRuntimeEnv()` at module import time, causing `pnpm test:integration` to crash even when intentionally skipped. _Fix:_ moved initialization inside `beforeAll`.
+4. **Unsafe fallback / pooled-endpoint aliasing in test harness:** The initial harness allowed falling back to `DATABASE_URL` via an override env var and did not compare pooled vs direct Neon hostnames. _Fix:_ created `test-db-guard.ts` enforcing a distinct, normalized `TEST_DATABASE_URL` with zero fallback.

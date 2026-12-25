@@ -15,7 +15,7 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 ## Mandatory Requirements (M1–M6)
 
-- **M1:** Authentication, user profiles, and strict per-user isolation. _(Backend complete in Phase 2A; frontend UI pending Phase 4.)_
+- **M1:** Authentication, user profiles, and strict per-user isolation. _(Backend & live DB integration tests complete in Phase 2A; frontend UI pending Phase 4.)_
 - **M2:** Commerce API with filters, distance-based ETA, cart management, closed-restaurant blocking, and simulated order lifecycle.
 - **M3:** Authenticated MCP server with strict input/output schemas, expiring confirmation IDs, and real MCP client compatibility.
 - **M4:** Natural language agent with multi-turn conversation, cart edits, clarification, and explicit order approval.
@@ -45,13 +45,13 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 - **Phase 1A (`1185e53`):** Workspace, tooling, `@twiggy/shared`, `@twiggy/api` shell, `@twiggy/web` placeholder, docs.
 - **Phase 1B (`2745764`):** Neon PostgreSQL 18.7, 13-table Drizzle schema, reviewed SQL migration (`0000_married_jack_murdock.sql`), double-seed & SHA-256 verification (`120` restaurants, `3,000` dishes, `0` mismatches).
-- **Phase 2A:**
+- **Phase 2A (Complete — live integration verified):**
   - Better Auth 1.7.32 mounted at `/api/auth/*` before `express.json()` (100% schema match with Phase 1B tables — no extra migration needed).
   - Reserved eval email domain (`@eval.twiggy-genie.invalid`) blocked in Better Auth signup hook.
   - `POST /api/eval/token` (public, rate-limited `120/min`, atomic transaction creating isolated user + profile + SHA-256 hashed 32-byte CSPRNG token, returns `{ token }` only, `Cache-Control: no-store`).
   - `GET /api/profile` & `PATCH /api/profile` (explicit projections, strict Zod rejecting ownership fields, allergen normalization, omitted-vs-empty preservation, paired coordinates, onboarding completeness).
   - Unified `requireAuth` middleware (invalid Bearer never falls back to cookie; conflicting identities rejected).
-  - Offline unit/HTTP tests + guarded live DB integration harness (`pnpm test:integration`).
+  - Offline unit/HTTP tests (`50/50` passed) + isolated Neon testing branch integration tests (`2/2` passed, `0` skipped, `7.71s`).
 
 ### Pending
 
@@ -63,8 +63,8 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 ## Current Notes & Blockers
 
-- Peer dependency warning: `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76` (verify runtime compatibility via live auth integration tests and keep watch during MCP/AI SDK installs).
-- `GOOGLE_GENERATIVE_AI_API_KEY` not yet configured (needed Phase 4).
+- Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. The two existing Phase 2A integration tests passed on an isolated Neon branch, but passing them does **not** prove every possible compatibility edge case is resolved (continue monitoring during Phase 3 MCP / Phase 4 AI SDK work).
+- `GOOGLE_GENERATIVE_AI_API_KEY` is present in local `.env` (never inspected or logged; used starting Phase 4).
 - Profile changes in future cart/preview/order phases MUST trigger revalidation of cart items and invalidate stale confirmations.
 
 ## Resuming Work in a New Conversation
