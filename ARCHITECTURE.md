@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder), **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding), **Phase 2A** (Better Auth `/api/auth/*`, `POST /api/eval/token`, `GET/PATCH /api/profile`, unified `requireAuth` middleware, and isolated Neon branch integration tests — `2/2` passed), and **Phase 2B** (Commerce Catalogue API, deterministic search engine, Haversine ETA, allowlisted DTOs, and M5 dietary/allergen/budget guardrails) are **implemented**. Cart mutation, checkout/order lifecycle, `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
+> **Status note:** **Phases 1A, 1B, 2A, 2B, and 2C** (workspace, Neon Drizzle schema + migration `0000` on prod & `0001` on isolated test branch, auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, and cancellation) are **implemented**. Remote `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
 
 ## System Architecture (Planned End State)
 
@@ -157,6 +157,73 @@ sequenceDiagram
 4. **Deterministic ETA & Eligibility:** Cached per-city centroid (when profile coordinates are null) feeds Haversine distance (`R = 6371 km`, `20 km/h`, `ceil` travel minutes). `evaluateDishEligibility` checks availability, intersected diet, combined allergens (+ token-bounded name rules + unsupported-allergen uncertainty), exact integer INR budget (strict vs inclusive, quantity-multiplied, `>2000` confirmation flag), spice, and ETA.
 5. **Same-Dish Matching & Ranking:** Restaurant search groups only individually eligible dishes by `restaurantId`, so a restaurant matches only when ≥1 single dish satisfies ALL constraints simultaneously. Results sort deterministically (`relevance`, `rating`, `price`, `eta`) with original ID as final tie-breaker, then paginate.
 6. **Honest No-Match & Safe Alternatives:** When strict matches are empty, only non-safety filters (`query`, `cuisine`, `maxEtaMinutes`, `spiceRange`, `minRating`) relax while keeping `city`, `isOpen`, `diet`, `allergens`, and explicit price/total caps enforced.
+
+## Cart, Confirmation, Checkout & Lifecycle (Implemented, Phase 2C)
+
+### Cart to Checkout Sequence
+
+```mermaid
+sequenceDiagram
+  participant Client as REST / Future MCP Client
+  participant API as apps/api (Cart + Checkout Services)
+  participant DB as PostgreSQL
+
+  Client->>API: POST /api/cart/items { dishId, quantity, constraints }
+  API->>DB: TX: lock profile -> upsert/lock cart -> check diet/allergens/open/city/cap -> bump cart_version -> invalidate PENDING previews
+  API-->>Client: Authoritative CartDto (subtotal, total, maxPrep+travel ETA)
+  Client->>API: POST /api/orders/preview
+  API->>DB: TX: lock profile & cart -> revalidate all items -> compute canonical SHA-256 digest -> supersede old PENDING -> insert round=1 confirmation (5m TTL)
+  API-->>Client: 200 { confirmation_id, round: 1, requiredNextAction }
+  Client->>API: POST /api/orders { confirmation_id }
+  API->>DB: TX: lock in global order -> verify expiry/version/digest/open/hard caps -> consume confirmation -> insert order + snapshots -> clear cart -> COMMIT
+  API-->>Client: 201 OrderDto (status: PLACED)
+```
+
+### High-Value (>INR 2,000) / Default-Budget Two-Round Confirmation
+
+```mermaid
+sequenceDiagram
+  participant Client as User / Agent
+  participant API as apps/api
+  participant DB as PostgreSQL
+
+  Client->>API: POST /api/orders/preview (total = INR 2,058)
+  API-->>Client: 200 { confirmation_id: R1, round: 1, requiredNextAction: HIGH_VALUE_AND_BUDGET_RECONFIRMATION_REQUIRED }
+  Client->>API: POST /api/orders { confirmation_id: R1 }
+  API->>DB: TX: invalidate R1 -> insert R2 (round: 2, parent_confirmation_id: R1) -> COMMIT (NO order created!)
+  API-->>Client: 409 ADDITIONAL_CONFIRMATION_REQUIRED { challenge: { confirmation_id: R2, round: 2 } }
+  Note over Client: Agent MUST collect fresh affirmative human turn
+  Client->>API: POST /api/orders { confirmation_id: R2 }
+  API->>DB: TX: verify R2 & snapshot -> consume R2 -> create 1 order -> clear cart -> COMMIT
+  API-->>Client: 201 OrderDto (PLACED)
+```
+
+### Concurrent Checkout Protection
+
+```mermaid
+flowchart TD
+  ReqA["Concurrent Request A (conf X)"] --> Lock["Acquire locks: user_profiles -> carts -> order_confirmations -> restaurants -> dishes"]
+  ReqB["Concurrent Request B (conf X)"] --> Lock
+  Lock --> Winner["Winner locks PENDING conf X, consumes X, inserts order (UNIQUE confirmation_id), bumps cart_version, commits"]
+  Winner --> Loser["Loser acquires lock, observes CONSUMED status (or 23505 backstop), rolls back cleanly -> 409 CONFIRMATION_ALREADY_CONSUMED"]
+```
+
+### Order Lifecycle State Machine (Accelerated Demo Timings)
+
+```mermaid
+stateDiagram-v2
+  [*] --> PLACED: 0s (Checkout TX committed)
+  PLACED --> ACCEPTED: >= 15s (reconciled lazily)
+  ACCEPTED --> PREPARING: >= 30s
+  PREPARING --> OUT_FOR_DELIVERY: >= 60s
+  OUT_FOR_DELIVERY --> DELIVERED: >= 90s
+  PLACED --> CANCELLED: POST /cancel (permitted)
+  ACCEPTED --> CANCELLED: POST /cancel (permitted)
+  DELIVERED --> [*]
+  CANCELLED --> [*]
+```
+
+_Trust boundary:_ Server enforces confirmation state, snapshot integrity, and separate round-2 challenges; actual affirmative human consent MUST be gathered by the Genie agent / external MCP client.
 
 ## Planned MCP Request Flow (`POST /mcp`, Phase 3)
 

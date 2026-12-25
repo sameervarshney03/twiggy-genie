@@ -80,3 +80,22 @@ Chronological log of actual completed work and executed verification commands. O
   - `pnpm build`: passed across all 4 packages.
   - `pnpm db:verify`: passed (`120` restaurants, `3,000` dishes, `9` closed, `430` zero-spice, `0` mismatches).
   - Removed unused `DatasetCity` type import in `catalogue-service.ts` caught by ESLint, then re-verified lint/typecheck/build clean.
+- Committed as `0bc5277`.
+
+## 2026-12-25 (IST) — Phase 2C: Cart Management, Two-Round Confirmation, Transactional Checkout & Order Lifecycle
+
+- Added minimal additive schema migration `packages/db/drizzle/0001_low_electro.sql` (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`, CHECK `round IN (1, 2)`); applied to **isolated Neon testing branch only** (production DB migration pending manual run).
+- Added strict shared contracts (`packages/shared/src/order-schemas.ts`), persistent constraint merging (`constraints.ts`), restart-safe lifecycle simulator (`order-lifecycle.ts`), transactional `CartService` (`cart-service.ts`), transactional `CheckoutOrderService` (`checkout-order-service.ts`), and thin REST routes (`routes/orders.ts`).
+- Added offline unit tests (`apps/api/src/commerce/cart-order-unit.test.ts`) and live PostgreSQL integration + concurrency tests (`apps/api/src/integration/cart-checkout-flow.integration.test.ts`).
+- Corrected stale Phase 2B review wording in `AI_USAGE.md`.
+- Verification results:
+  - `pnpm format:check`: passed (`All matched files use Prettier code style!`).
+  - `pnpm typecheck`: passed across all 4 packages.
+  - `pnpm test`: **8 test files passed, 91/91 offline tests passed** (`2.70s`).
+  - `pnpm test:integration` (isolated Neon branch, migration `0001` applied): **3 test files passed, 9/9 live tests passed, 0 skipped** (`70.92s`).
+    - Smoke flow: `D2114 × 2 = ₹544`, `PLACED → ACCEPTED → CANCELLED`, immutable snapshot verified.
+    - High-value flow: `D0001 × 6 = ₹2,058`, round 1 `409` challenge (0 orders), round 2 `201` (1 order), late cancel in `PREPARING` `409`.
+    - Concurrency: concurrent cart creates → `1` row, concurrent checkouts on 1 confirmation → `[201, 409]` / `1` order, concurrent cancels → `[200, 200]`.
+  - `pnpm build`: passed across all 4 packages.
+  - `pnpm db:verify`: passed on production DB (`120` restaurants, `3,000` dishes, `9` closed, `430` zero-spice, `0` mismatches; production DB still at migration `0000` until user runs `pnpm db:migrate`).
+  - Removed unused `dishes` import in `checkout-order-service.ts` caught by ESLint, then re-verified lint/typecheck/build clean.

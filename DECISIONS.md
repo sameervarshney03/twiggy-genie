@@ -155,3 +155,31 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** All 93 raw `Fish Fry` rows have `allergens: []`, and non-dataset allergens (e.g., `sesame`) are untagged.
 - **Decision:** Combine profile + request allergens (never weaken), match declared tags strictly without conflating categories (`peanut` vs `tree_nut`, `fish` vs `shellfish`), apply conservative token-bounded dish-name conflict patterns for obvious ingredients, flag unsupported allergens / malformed metadata as `ALLERGEN_INFORMATION_INSUFFICIENT`, and always attach an incomplete-metadata disclaimer.
 - **Consequences:** Closes verified raw-data traps while refusing to claim guaranteed allergen safety.
+
+## ADR-023: Server-Enforced Two-Round Confirmation (No Bypass Boolean)
+
+- **Status:** Accepted (Implemented in Phase 2C)
+- **Context:** Orders `> INR 2,000` (and totals exceeding default profile budget) require a separate confirmation round; a simple `highValueConfirmed: true` boolean lets an LLM bypass approval in a single turn.
+- **Decision:** Add `round` (`1 | 2`) and `parent_confirmation_id` to `order_confirmations`. Round-1 placement on challenged orders invalidates round 1, creates a new round-2 `PENDING` confirmation, returns `409 ADDITIONAL_CONFIRMATION_REQUIRED`, and creates zero orders. Explicit hard spending caps (`maxTotalInr`) cannot be bypassed by round 2.
+- **Consequences:** Server guarantees separate round-trips; Genie agent / external MCP client remains responsible for collecting actual affirmative human consent on each round.
+
+## ADR-024: Persistent Order-Level Constraints on `carts.active_constraints`
+
+- **Status:** Accepted (Implemented in Phase 2C)
+- **Context:** Relying on LLM memory risks losing explicit request constraints (`"no peanuts"`, `"under 300"`) between search, cart edit, and checkout.
+- **Decision:** Persist narrowing request constraints in `carts.active_constraints` (`jsonb`). Omitted patch fields preserve existing constraints; relaxing non-profile limits requires explicit `reviseExisting: true`; permanent profile diet & allergens can never be weakened.
+- **Consequences:** Deterministic constraint enforcement survives multi-turn edits and server restarts.
+
+## ADR-025: Global Deadlock-Free Lock Hierarchy & Lazy Lifecycle Reconciliation
+
+- **Status:** Accepted (Implemented in Phase 2C)
+- **Context:** Concurrent cart creations, checkouts, and cancellations risk duplicate orders, race conditions, or deadlocks; in-memory timers break on server restarts.
+- **Decision:** Acquire PostgreSQL row locks in one strict order (`user_profiles` → `carts` → `order_confirmations` → `restaurants` → `dishes` → `orders`), rely on `UNIQUE orders.confirmation_id` as a backstop, and reconcile order status lazily from persisted `created_at` (`0s/15s/30s/60s/90s` demo timings).
+- **Consequences:** Zero duplicate orders under concurrent placement, zero lost state after restarts, and no background polling needed.
+
+## ADR-026: Cancellation Cutoff Policy (`PLACED` & `ACCEPTED` Only)
+
+- **Status:** Accepted (Implemented in Phase 2C — application design decision)
+- **Context:** The official brief requires `cancel_order` but does not define an exact cutoff.
+- **Decision:** Allow cancellation only during `PLACED` and `ACCEPTED` (reconciled inside a locked transaction prior to cancellation). Reject in `PREPARING`, `OUT_FOR_DELIVERY`, and `DELIVERED`. Repeated cancellation on an already-cancelled order is idempotent.
+- **Consequences:** Prevents racing cancellations after kitchen prep begins.

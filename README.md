@@ -2,7 +2,7 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 2B (Commerce Catalogue API, Search, ETA & Guardrails Implemented)
+## Current Status — Phase 2C (Cart, Confirmations, Checkout & Order Lifecycle Implemented)
 
 Implemented and verified so far:
 
@@ -14,7 +14,7 @@ Implemented and verified so far:
 - Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
 - ESLint 9, Prettier, TypeScript strict mode, offline Vitest unit/HTTP suite (`50/50` passed), and isolated Neon branch live integration tests (`2/2` passed, `0` skipped, `7.71s`)
 
-> **Not yet implemented:** Cart mutations, order preview/confirmations, order lifecycle, MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
+> **Not yet implemented:** Remote MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
 
 ## Prerequisites
 
@@ -143,6 +143,13 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - `GET /api/restaurants/:restaurantId/menu` — Guardrail-filtered menu preserving `spice_level = 0`
 - `GET /api/dishes/search` — Dish-level search with budget, spice, ETA, diet, and allergen enforcement
 
+## Phase 2C Cart, Checkout & Order Lifecycle API (Authenticated)
+
+- `GET /api/cart`, `POST /api/cart/items` (`add`/`set`/atomic replace), `PATCH /api/cart/items/:dishId`, `DELETE /api/cart/items/:dishId`, `DELETE /api/cart`
+- `POST /api/orders/preview` — Revalidates cart, issues round-1 confirmation (`5 min` TTL) bound to `user_id`, `cart_version`, and canonical snapshot digest
+- `POST /api/orders` — Transactional checkout (returns `409 ADDITIONAL_CONFIRMATION_REQUIRED` round-2 challenge for `>INR 2,000` or `>defaultBudget`; no bypass boolean)
+- `GET /api/orders`, `GET /api/orders/:orderId`, `GET /api/orders/:orderId/track`, `POST /api/orders/:orderId/cancel` (permitted in `PLACED`/`ACCEPTED` only)
+
 ## Feature Status Checklist
 
 - [x] Phase 0 — Repository & dataset audit
@@ -150,7 +157,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 1B — Neon PostgreSQL, Drizzle schema, migrations, idempotent seeding & verification
 - [x] Phase 2A — Better Auth, `POST /api/eval/token`, profile API, user isolation & tests
 - [x] Phase 2B — Commerce Catalogue API, deterministic search, Haversine ETA & M5 guardrails
-- [ ] Phase 2C — Cart mutations, confirmations, order placement & simulated lifecycle
+- [x] Phase 2C — Cart mutations, two-round confirmations, checkout & order lifecycle simulator
+- [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 4 — Genie chat UI, Gemini via Vercel AI SDK, SSE tool traces
 - [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E

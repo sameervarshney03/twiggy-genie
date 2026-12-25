@@ -14,6 +14,11 @@ const baseEnvSchema = z.object({
   EVAL_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(10).max(5000).default(120),
   AUTH_COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
   DELIVERY_SPEED_KMPH: z.coerce.number().finite().positive().max(120).default(20),
+  CONFIRMATION_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
+  ORDER_SIM_ACCEPTED_SECONDS: z.coerce.number().int().min(1).max(3600).default(15),
+  ORDER_SIM_PREPARING_SECONDS: z.coerce.number().int().min(2).max(7200).default(30),
+  ORDER_SIM_OUT_FOR_DELIVERY_SECONDS: z.coerce.number().int().min(3).max(10800).default(60),
+  ORDER_SIM_DELIVERED_SECONDS: z.coerce.number().int().min(4).max(14400).default(90),
 });
 
 const runtimeEnvSchema = baseEnvSchema.extend({

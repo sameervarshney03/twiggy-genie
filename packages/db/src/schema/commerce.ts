@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   doublePrecision,
@@ -185,6 +186,10 @@ export const carts = pgTable(
       onDelete: "restrict",
     }),
     cartVersion: integer("cart_version").notNull().default(1),
+    activeConstraints: jsonb("active_constraints")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -241,6 +246,11 @@ export const orderConfirmations = pgTable(
     snapshotJson: jsonb("snapshot_json").$type<Record<string, unknown>>().notNull(),
     totalAmountInr: integer("total_amount_inr").notNull(),
     status: text("status").notNull().default("PENDING"),
+    round: integer("round").notNull().default(1),
+    parentConfirmationId: uuid("parent_confirmation_id").references(
+      (): AnyPgColumn => orderConfirmations.id,
+      { onDelete: "set null" },
+    ),
     requiresHighValueAck: boolean("requires_high_value_ack").notNull().default(false),
     highValueConfirmedAt: timestamp("high_value_confirmed_at", { withTimezone: true }),
     requiresBudgetAck: boolean("requires_budget_ack").notNull().default(false),
@@ -259,6 +269,7 @@ export const orderConfirmations = pgTable(
       "order_confirmations_status_check",
       sql`${table.status} IN ('PENDING', 'CONSUMED', 'EXPIRED', 'INVALIDATED')`,
     ),
+    check("order_confirmations_round_check", sql`${table.round} IN (1, 2)`),
     check("order_confirmations_expiry_check", sql`${table.expiresAt} > ${table.createdAt}`),
     check(
       "order_confirmations_consumed_at_check",

@@ -8,8 +8,10 @@ import {
   createEvalTokenService,
 } from "./auth/eval-token-service.js";
 import { createDrizzleProfileRepository, createProfileService } from "./auth/profile-service.js";
+import { createCartService } from "./commerce/cart-service.js";
 import { createDrizzleCatalogueRepository } from "./commerce/catalogue-repository.js";
 import { createCatalogueService } from "./commerce/catalogue-service.js";
+import { createCheckoutOrderService } from "./commerce/checkout-order-service.js";
 import { parseRuntimeEnv } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
 
@@ -29,10 +31,31 @@ const profileService = createProfileService({
   repo: createDrizzleProfileRepository(dbHandle.db),
 });
 
+const catalogueRepo = createDrizzleCatalogueRepository(dbHandle.db);
+
 const catalogueService = createCatalogueService({
-  catalogueRepo: createDrizzleCatalogueRepository(dbHandle.db),
+  catalogueRepo,
   profileService,
   deliverySpeedKmph: env.DELIVERY_SPEED_KMPH,
+});
+
+const cartService = createCartService({
+  db: dbHandle.db,
+  catalogueRepo,
+  deliverySpeedKmph: env.DELIVERY_SPEED_KMPH,
+});
+
+const checkoutOrderService = createCheckoutOrderService({
+  db: dbHandle.db,
+  catalogueRepo,
+  deliverySpeedKmph: env.DELIVERY_SPEED_KMPH,
+  confirmationTtlSeconds: env.CONFIRMATION_TTL_SECONDS,
+  lifecycleTimings: {
+    acceptedSeconds: env.ORDER_SIM_ACCEPTED_SECONDS,
+    preparingSeconds: env.ORDER_SIM_PREPARING_SECONDS,
+    outForDeliverySeconds: env.ORDER_SIM_OUT_FOR_DELIVERY_SECONDS,
+    deliveredSeconds: env.ORDER_SIM_DELIVERED_SECONDS,
+  },
 });
 
 const app = createApp({
@@ -50,6 +73,8 @@ const app = createApp({
   evalTokenService,
   profileService,
   catalogueService,
+  cartService,
+  checkoutOrderService,
 });
 
 const server = http.createServer(app);

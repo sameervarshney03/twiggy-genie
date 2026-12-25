@@ -6,12 +6,15 @@ import { createRequireAuth, type SessionLookupFn } from "./auth/auth-middleware.
 import { type EvalTokenService } from "./auth/eval-token-service.js";
 import { type ProfileService } from "./auth/profile-service.js";
 import { type AppEnv } from "./config/env.js";
+import { type CartService } from "./commerce/cart-service.js";
 import { type CatalogueService } from "./commerce/catalogue-service.js";
+import { type CheckoutOrderService } from "./commerce/checkout-order-service.js";
 import { createLogger } from "./config/logger.js";
 import { createErrorHandler, HttpError, notFoundHandler } from "./middleware/error-handler.js";
 import { createIpRateLimiter } from "./middleware/rate-limit.js";
 import { createCommerceRouter } from "./routes/commerce.js";
 import { createEvalTokenRouter } from "./routes/eval-token.js";
+import { createOrderCartRouter } from "./routes/orders.js";
 import { createProfileRouter } from "./routes/profile.js";
 
 export interface CreateAppOptions {
@@ -25,6 +28,8 @@ export interface CreateAppOptions {
   evalTokenService?: EvalTokenService;
   profileService?: ProfileService;
   catalogueService?: CatalogueService;
+  cartService?: CartService;
+  checkoutOrderService?: CheckoutOrderService;
 }
 
 /**
@@ -32,8 +37,16 @@ export interface CreateAppOptions {
  * unit and integration tests can import and invoke routes directly.
  */
 export function createApp(options: CreateAppOptions): Express {
-  const { env, authHandler, getSession, evalTokenService, profileService, catalogueService } =
-    options;
+  const {
+    env,
+    authHandler,
+    getSession,
+    evalTokenService,
+    profileService,
+    catalogueService,
+    cartService,
+    checkoutOrderService,
+  } = options;
   const isTest = env.NODE_ENV === "test";
   const isProduction = env.NODE_ENV === "production";
   const logger = createLogger(env.LOG_LEVEL, isTest);
@@ -116,6 +129,9 @@ export function createApp(options: CreateAppOptions): Express {
     app.use(createProfileRouter({ profileService, requireAuth }));
     if (catalogueService) {
       app.use(createCommerceRouter({ catalogueService, requireAuth }));
+    }
+    if (cartService && checkoutOrderService) {
+      app.use(createOrderCartRouter({ cartService, checkoutOrderService, requireAuth }));
     }
   }
 

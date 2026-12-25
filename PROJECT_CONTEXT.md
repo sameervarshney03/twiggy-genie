@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 2B — Commerce Catalogue API, Deterministic Search Engine, Delivery ETA & Safety Guardrails
-- **Next Phase:** Phase 2C — Cart Mutations, `cart_version` Invalidation, Order Preview, Confirmation & Simulated Lifecycle
+- **Current Phase Completed:** Phase 2C — Cart Management, Secure Confirmations, Transactional Checkout & Order Lifecycle Simulation
+- **Next Phase:** Phase 3 — Authenticated Streamable HTTP MCP Server (`/mcp`, 8 exact tools)
 
 ## Mandatory Requirements (M1–M6)
 
@@ -61,9 +61,15 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Authenticated REST endpoints: `GET /api/restaurants`, `GET /api/restaurants/:restaurantId`, `GET /api/restaurants/:restaurantId/menu`, `GET /api/dishes/search`.
   - Offline unit/HTTP tests + live Neon integration tests (`commerce-flow.integration.test.ts`).
 
+- **Phase 2C (Implemented; migration `0001` applied to isolated test branch only):**
+  - Additive migration `0001_low_electro.sql` (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`).
+  - Persistent order-level narrowing constraints (omitted fields preserved; relaxing non-profile limits requires `reviseExisting: true`; permanent profile diet/allergens never weakened).
+  - Transactional `CartService` (`GET/POST/PATCH/DELETE /api/cart*`): add/set mode, atomic replace, single-restaurant policy, `cart_version` bumping + pending preview invalidation, `expectedCartVersion` optimistic concurrency.
+  - Transactional `CheckoutOrderService` (`POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/:orderId`, `GET /api/orders/:orderId/track`, `POST /api/orders/:orderId/cancel`): canonical SHA-256 snapshot digest, 5-min TTL, server-enforced two-round challenge (`>INR 2,000` / `>defaultBudget`, NO bypass boolean), global lock ordering, immutable `order_items` snapshots, restart-safe lazy lifecycle simulator (`0s/15s/30s/60s/90s`), cancellation cutoff (`PLACED`/`ACCEPTED` only).
+  - Pending manual prod migration before running Phase 2C API against production DB: `pnpm db:migrate`.
+
 ### Pending
 
-- **Phase 2C:** Cart mutations (`cart_version` bumping, `FOR UPDATE` locking), order preview/confirmations (>INR 2,000 separate approval round, expiring single-use), transactional order placement, and simulated order lifecycle.
 - **Phase 3:** Authenticated Streamable HTTP MCP server at `/mcp` (exact 8 tools).
 - **Phase 4:** Genie web UI, auth UI, Gemini agent via Vercel AI SDK connected to `/mcp`, SSE streaming + tool traces.
 - **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.
@@ -71,12 +77,12 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 ## Current Notes & Blockers
 
-- Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. The two existing Phase 2A integration tests passed on an isolated Neon branch, but passing them does **not** prove every possible compatibility edge case is resolved (continue monitoring during Phase 3 MCP / Phase 4 AI SDK work).
+- Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. Continue monitoring during Phase 3 MCP / Phase 4 AI SDK work.
+- Production DB still at migration `0000_married_jack_murdock.sql`; run `pnpm db:migrate` manually when ready to deploy additive `0001_low_electro.sql` (already applied to the isolated Neon testing branch).
 - `GOOGLE_GENERATIVE_AI_API_KEY` is present in local `.env` (never inspected or logged; used starting Phase 4).
-- Profile changes in future cart/preview/order phases MUST trigger revalidation of cart items and invalidate stale confirmations.
 
 ## Resuming Work in a New Conversation
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Begin at **Phase 2B** without re-scaffolding earlier phases.
+3. Begin at **Phase 3** without re-scaffolding earlier phases.
