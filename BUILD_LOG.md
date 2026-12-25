@@ -64,3 +64,19 @@ Chronological log of actual completed work and executed verification commands. O
   - Summary: **1 test file passed, 2 tests passed, 0 skipped (`7.71s`)**.
 - Phase 2A authentication implementation and existing integration tests are now complete.
 - Known issue retained: `better-call@1.4.6` declares peer `zod@^4.0.0` while workspace pins `zod@3.25.76`; passing these 2 integration tests does not rule out all possible compatibility edge cases.
+
+## 2026-12-25 (IST) — Phase 2B: Commerce Catalogue API, Deterministic Search Engine, ETA & Guardrails
+
+- Added centralized deterministic guardrail policy (`packages/shared/src/guardrails.ts`), Haversine ETA & city-centroid helpers (`packages/shared/src/eta.ts`), and strict query + allowlisted output DTO schemas (`packages/shared/src/commerce-schemas.ts`).
+- Re-exported `gt`, `gte`, `ilike`, `lt`, `lte`, `or` from `@twiggy/db` to maintain a single workspace `drizzle-orm` instance.
+- Implemented `catalogue-repository.ts` (single JOIN query, cached city centroids, zero N+1, **omits `restaurants.description` from SQL SELECT**), `catalogue-service.ts` (same-dish matching, strict city isolation, closed restaurant handling, deterministic lexicographic ranking, honest no-match + safe alternatives), and thin authenticated REST routes (`GET /api/restaurants`, `GET /api/restaurants/:restaurantId`, `GET /api/restaurants/:restaurantId/menu`, `GET /api/dishes/search`).
+- Added comprehensive offline tests (`packages/shared/src/guardrails.test.ts`, `apps/api/src/commerce/commerce.test.ts`) and guarded live PostgreSQL commerce integration tests (`apps/api/src/integration/commerce-flow.integration.test.ts`).
+- Verification results:
+  - `pnpm format:check`: passed (`All matched files use Prettier code style!`).
+  - `pnpm typecheck`: passed across all 4 packages.
+  - `pnpm test`: **7 test files passed, 83/83 offline tests passed** (`2.35s`).
+  - `pnpm test:integration` (isolated Neon branch): **2 test files passed, 5/5 live tests passed, 0 skipped** (`23.42s`).
+    - Official Intent #1 live query: **`totalMatches: 6`**, `elapsedMs: 540ms`, top match `D2114` (`Mysore Masala Dosa (Regular)` at `R085 Sweet Corner 85`, `₹272`, `spiceLevel: 4`, `etaMinutes: 19` from `city_centroid`).
+  - `pnpm build`: passed across all 4 packages.
+  - `pnpm db:verify`: passed (`120` restaurants, `3,000` dishes, `9` closed, `430` zero-spice, `0` mismatches).
+  - Removed unused `DatasetCity` type import in `catalogue-service.ts` caught by ESLint, then re-verified lint/typecheck/build clean.

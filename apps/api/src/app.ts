@@ -6,9 +6,11 @@ import { createRequireAuth, type SessionLookupFn } from "./auth/auth-middleware.
 import { type EvalTokenService } from "./auth/eval-token-service.js";
 import { type ProfileService } from "./auth/profile-service.js";
 import { type AppEnv } from "./config/env.js";
+import { type CatalogueService } from "./commerce/catalogue-service.js";
 import { createLogger } from "./config/logger.js";
 import { createErrorHandler, HttpError, notFoundHandler } from "./middleware/error-handler.js";
 import { createIpRateLimiter } from "./middleware/rate-limit.js";
+import { createCommerceRouter } from "./routes/commerce.js";
 import { createEvalTokenRouter } from "./routes/eval-token.js";
 import { createProfileRouter } from "./routes/profile.js";
 
@@ -22,6 +24,7 @@ export interface CreateAppOptions {
   getSession?: SessionLookupFn;
   evalTokenService?: EvalTokenService;
   profileService?: ProfileService;
+  catalogueService?: CatalogueService;
 }
 
 /**
@@ -29,7 +32,8 @@ export interface CreateAppOptions {
  * unit and integration tests can import and invoke routes directly.
  */
 export function createApp(options: CreateAppOptions): Express {
-  const { env, authHandler, getSession, evalTokenService, profileService } = options;
+  const { env, authHandler, getSession, evalTokenService, profileService, catalogueService } =
+    options;
   const isTest = env.NODE_ENV === "test";
   const isProduction = env.NODE_ENV === "production";
   const logger = createLogger(env.LOG_LEVEL, isTest);
@@ -110,6 +114,9 @@ export function createApp(options: CreateAppOptions): Express {
       verifyBearerToken: (rawToken) => evalTokenService.verifyBearerToken(rawToken),
     });
     app.use(createProfileRouter({ profileService, requireAuth }));
+    if (catalogueService) {
+      app.use(createCommerceRouter({ catalogueService, requireAuth }));
+    }
   }
 
   app.use(notFoundHandler);

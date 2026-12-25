@@ -170,3 +170,47 @@ A skipped test executes zero assertions. `pnpm test:integration` cleanly skips o
 2. **Pino top-level secret redaction miss:** Redaction paths like `"*.token"` only matched nested properties, allowing top-level `{ token: "..." }` to print unredacted. _Fix:_ added both top-level keys (`"token"`, `"password"`, etc.) and nested paths (`"*.token"`, `"*.password"`, etc.) in `apps/api/src/config/logger.ts`.
 3. **Eager env parsing during integration test skip:** `auth-flow.integration.test.ts` called `parseRuntimeEnv()` at module import time, causing `pnpm test:integration` to crash even when intentionally skipped. _Fix:_ moved initialization inside `beforeAll`.
 4. **Unsafe fallback / pooled-endpoint aliasing in test harness:** The initial harness allowed falling back to `DATABASE_URL` via an override env var and did not compare pooled vs direct Neon hostnames. _Fix:_ created `test-db-guard.ts` enforcing a distinct, normalized `TEST_DATABASE_URL` with zero fallback.
+
+---
+
+## Commerce Search, ETA & Guardrail Concepts (Phase 2B)
+
+### 1. Why not let the LLM filter 3,000 dishes?
+
+LLMs hallucinate items, miss constraints under long context, are vulnerable to prompt injection inside descriptions, and cost far more latency/tokens than SQL + deterministic TypeScript. Filtering and ranking run deterministically in PostgreSQL and `CatalogueService` so the LLM only reasons over verified, allowlisted candidates.
+
+### 2. Why enforce hard constraints before ranking?
+
+Sorting or paginating before applying diet/allergen/ETA/budget guards risks dropping valid safe dishes behind invalid top-rated ones (or surfacing unsafe items on page 1). Every mandatory guardrail runs before sorting and pagination.
+
+### 3. How is delivery ETA calculated?
+
+`distanceKm` uses the Haversine great-circle formula (`R = 6,371 km`, clamped intermediate term in `[0, 1]`). `travelMinutes = ceil(distanceKm / deliverySpeedKmph * 60)` (default `20 km/h`). `etaMinutes = dish.prepMinutes + travelMinutes`. Internal distance stays unrounded; presentation rounds `distanceKm` to 2 decimals.
+
+### 4. What if user coordinates are unavailable?
+
+Evaluation profiles only supply a `city`. Instead of inventing a fake street address, we compute and cache the deterministic centroid of official restaurant coordinates for that city, returning `locationSource: "city_centroid"` and `isEstimated: true`.
+
+### 5. How do you handle missing allergen metadata?
+
+We pair declared `allergens[]` matching with conservative token-bounded dish-name conflict checks (catching verified gaps like `Fish Fry` missing a `fish` tag, plus `Prawn`/`Paneer`/`Egg` patterns). Unsupported allergens (e.g., `sesame`) and malformed metadata return `ALLERGEN_INFORMATION_INSUFFICIENT`, and every response carries an explicit disclaimer that undeclared ingredients/cross-contamination cannot be ruled out.
+
+### 6. How do you defend against prompt injection?
+
+`restaurants.description` is **never selected** in model-facing catalogue SQL queries and never included in allowlisted output DTOs — protecting against both the 8 known injected restaurants and any newly inserted hostile description. All operational decisions (ranking, availability, diet, allergens, budget) depend strictly on structured columns.
+
+### 7. Why use deterministic ranking?
+
+Lexicographic ordering (`match tier` → `within default budget` → `rating desc` → `ETA asc` → `price asc` → `original ID`) is fast, transparent, explainable in Round 2, and strictly reproducible across evaluation runs.
+
+### 8. How do you prevent filters from matching different dishes within the same restaurant?
+
+We evaluate each individual dish against **all** profile + explicit request constraints simultaneously first, then group only eligible dishes by `restaurantId`. A restaurant qualifies only when ≥1 single dish passes every constraint together (tested explicitly with the `R099` split-dish trap).
+
+### 9. What happens when no valid dish exists?
+
+We return `results: []`, `noMatch` reasons + clarifying questions, and clearly separated `alternatives` that relax only **non-safety** filters (`query`, `cuisine`, `maxEtaMinutes`, `spiceRange`, `minRating`) while preserving `city`, `isOpen`, `diet`, `allergens`, and explicit price/total caps. We never fabricate missing items (`Spice House 7`, Pune `Paneer Biryani`).
+
+### 10. Why must guardrails run again during checkout? _(Planned Phase 2C)_
+
+Between search and checkout, a restaurant can close, a user's dietary/allergen profile can change, quantities can push totals past explicit budgets or `> INR 2,000`, or stale cart versions can be replayed. Guardrails must re-execute atomically at cart mutation, preview, and final order placement.

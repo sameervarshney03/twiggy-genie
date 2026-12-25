@@ -13,6 +13,7 @@ const baseEnvSchema = z.object({
     .default(60 * 60 * 24),
   EVAL_TOKEN_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(10).max(5000).default(120),
   AUTH_COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
+  DELIVERY_SPEED_KMPH: z.coerce.number().finite().positive().max(120).default(20),
 });
 
 const runtimeEnvSchema = baseEnvSchema.extend({

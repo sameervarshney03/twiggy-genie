@@ -29,7 +29,7 @@ export * from "./schema/index.js";
 
 // Re-export Drizzle query operators so downstream workspaces share the exact same
 // drizzle-orm module instance (avoids pnpm peer-resolution duplicate class mismatches).
-export { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+export { and, asc, desc, eq, gt, gte, ilike, inArray, lt, lte, or, sql } from "drizzle-orm";
 
 export {
   loadRawCatalogueFromDisk,

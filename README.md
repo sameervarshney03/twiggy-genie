@@ -2,7 +2,7 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 2A Complete (Auth, Profiles & Eval Token API Verified)
+## Current Status — Phase 2B (Commerce Catalogue API, Search, ETA & Guardrails Implemented)
 
 Implemented and verified so far:
 
@@ -14,7 +14,7 @@ Implemented and verified so far:
 - Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
 - ESLint 9, Prettier, TypeScript strict mode, offline Vitest unit/HTTP suite (`50/50` passed), and isolated Neon branch live integration tests (`2/2` passed, `0` skipped, `7.71s`)
 
-> **Not yet implemented:** Commerce API (restaurant search, menus, carts, orders), M5 deterministic ordering guardrails, MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
+> **Not yet implemented:** Cart mutations, order preview/confirmations, order lifecycle, MCP server (`/mcp`), Gemini agent, SSE streaming, final frontend UI, Playwright E2E tests, and deployment.
 
 ## Prerequisites
 
@@ -136,13 +136,21 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
   -Headers @{ Origin = "http://localhost:3000" } -WebSession $webSession
 ```
 
+## Phase 2B Commerce Catalogue API (Authenticated)
+
+- `GET /api/restaurants` — Same-dish constrained restaurant search with deterministic ranking & ETA
+- `GET /api/restaurants/:restaurantId` — Restaurant detail (explicit `CLOSED` status when unavailable, no raw `description`)
+- `GET /api/restaurants/:restaurantId/menu` — Guardrail-filtered menu preserving `spice_level = 0`
+- `GET /api/dishes/search` — Dish-level search with budget, spice, ETA, diet, and allergen enforcement
+
 ## Feature Status Checklist
 
 - [x] Phase 0 — Repository & dataset audit
 - [x] Phase 1A — Workspace, tooling, shared schemas, API/Web shells, docs
 - [x] Phase 1B — Neon PostgreSQL, Drizzle schema, migrations, idempotent seeding & verification
 - [x] Phase 2A — Better Auth, `POST /api/eval/token`, profile API, user isolation & tests
-- [ ] Phase 2B — Commerce API & M5 deterministic guardrails
+- [x] Phase 2B — Commerce Catalogue API, deterministic search, Haversine ETA & M5 guardrails
+- [ ] Phase 2C — Cart mutations, confirmations, order placement & simulated lifecycle
 - [ ] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [ ] Phase 4 — Genie chat UI, Gemini via Vercel AI SDK, SSE tool traces
 - [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E
@@ -162,4 +170,4 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 
 ## AI Usage Summary
 
-AI tools assisted with requirements review (ChatGPT) and Phase 0/1A/1B/2A audit, implementation, and verification (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.
+AI tools assisted with requirements review (ChatGPT) and Phase 0/1A/1B/2A/2B audit, implementation, and verification (Antigravity). See [AI_USAGE.md](./AI_USAGE.md) for full details.

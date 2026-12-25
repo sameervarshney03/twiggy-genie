@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 2A — Authentication, User Profiles, Evaluation Token API & User Isolation
-- **Next Phase:** Phase 2B — Commerce API (filters, ETA, carts, order lifecycle) & M5 Deterministic Guardrails
+- **Current Phase Completed:** Phase 2B — Commerce Catalogue API, Deterministic Search Engine, Delivery ETA & Safety Guardrails
+- **Next Phase:** Phase 2C — Cart Mutations, `cart_version` Invalidation, Order Preview, Confirmation & Simulated Lifecycle
 
 ## Mandatory Requirements (M1–M6)
 
@@ -53,9 +53,17 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Unified `requireAuth` middleware (invalid Bearer never falls back to cookie; conflicting identities rejected).
   - Offline unit/HTTP tests (`50/50` passed) + isolated Neon testing branch integration tests (`2/2` passed, `0` skipped, `7.71s`).
 
+- **Phase 2B (Implemented):**
+  - Centralized guardrails (`packages/shared/src/guardrails.ts`): 4×3 diet matrix + non-weakening intersection, normalized allergen union + token-bounded dish-name conflict checks (`Fish Fry`, `Prawn`, `Paneer`, etc.) + unsupported-allergen `ALLERGEN_INFORMATION_INSUFFICIENT`, availability/city isolation, integer INR budget (`strictMaxTotal` vs inclusive, `>2000` high-value flag), spice/ETA checks.
+  - Haversine ETA & cached per-city centroid fallback (`packages/shared/src/eta.ts`, `20 km/h`, `ceil` travel minutes).
+  - Strict query schemas & allowlisted DTOs omitting `restaurants.description` (`packages/shared/src/commerce-schemas.ts`).
+  - Single-JOIN PostgreSQL repository + reusable `CatalogueService` enforcing same-dish matching, deterministic lexicographic ranking, closed-restaurant blocking, and honest no-match + safe alternatives.
+  - Authenticated REST endpoints: `GET /api/restaurants`, `GET /api/restaurants/:restaurantId`, `GET /api/restaurants/:restaurantId/menu`, `GET /api/dishes/search`.
+  - Offline unit/HTTP tests + live Neon integration tests (`commerce-flow.integration.test.ts`).
+
 ### Pending
 
-- **Phase 2B:** Commerce API (restaurant search, menus, ETA, carts with `cart_version`, orders lifecycle) & M5 deterministic guardrails (diet, allergens incl. `fish` name check, closed restaurants, budget/high-value confirmation).
+- **Phase 2C:** Cart mutations (`cart_version` bumping, `FOR UPDATE` locking), order preview/confirmations (>INR 2,000 separate approval round, expiring single-use), transactional order placement, and simulated order lifecycle.
 - **Phase 3:** Authenticated Streamable HTTP MCP server at `/mcp` (exact 8 tools).
 - **Phase 4:** Genie web UI, auth UI, Gemini agent via Vercel AI SDK connected to `/mcp`, SSE streaming + tool traces.
 - **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.

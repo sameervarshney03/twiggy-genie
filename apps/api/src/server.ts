@@ -8,6 +8,8 @@ import {
   createEvalTokenService,
 } from "./auth/eval-token-service.js";
 import { createDrizzleProfileRepository, createProfileService } from "./auth/profile-service.js";
+import { createDrizzleCatalogueRepository } from "./commerce/catalogue-repository.js";
+import { createCatalogueService } from "./commerce/catalogue-service.js";
 import { parseRuntimeEnv } from "./config/env.js";
 import { createLogger } from "./config/logger.js";
 
@@ -27,6 +29,12 @@ const profileService = createProfileService({
   repo: createDrizzleProfileRepository(dbHandle.db),
 });
 
+const catalogueService = createCatalogueService({
+  catalogueRepo: createDrizzleCatalogueRepository(dbHandle.db),
+  profileService,
+  deliverySpeedKmph: env.DELIVERY_SPEED_KMPH,
+});
+
 const app = createApp({
   env,
   authHandler: toNodeHandler(auth),
@@ -41,6 +49,7 @@ const app = createApp({
   },
   evalTokenService,
   profileService,
+  catalogueService,
 });
 
 const server = http.createServer(app);

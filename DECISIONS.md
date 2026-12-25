@@ -127,3 +127,31 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** Guessing a normal user's diet or accidentally wiping allergies during a partial update would violate M5 safety principles.
 - **Decision:** Return explicit `isComplete` and `missingFields` on `GET /api/profile`; require `city`, `diet`, and `defaultBudgetInr` on initial profile creation; use `.strict()` Zod schemas rejecting ownership/role fields; normalize/deduplicate allergens; and treat omitted `allergens` as "preserve existing" vs explicit `[]` as "clear intentionally."
 - **Consequences:** Prevents accidental allergen loss, identity injection, and unconsented dietary assumptions.
+
+## ADR-019: Allowlisted Model-Safe DTOs & SQL Exclusion of `restaurants.description`
+
+- **Status:** Accepted (Implemented in Phase 2B)
+- **Context:** Phase 0 verified prompt-injection payloads inside 8 restaurant descriptions. Future newly inserted descriptions could also be hostile.
+- **Decision:** Exclude `restaurants.description` from model-facing SQL projections in `catalogue-repository.ts` and build explicit allowlisted DTOs in `catalogue-service.ts` (never spreading raw Drizzle rows). Raw descriptions remain preserved untouched in PostgreSQL.
+- **Consequences:** Structural defense against indirect prompt injection across all restaurants, not just the 8 known IDs.
+
+## ADR-020: Same-Dish Constraint Intersection & Deterministic Lexicographic Ranking
+
+- **Status:** Accepted (Implemented in Phase 2B)
+- **Context:** Filtering restaurants across independent attributes risks false matches (Dish A cheap, Dish B veg, Dish C fast), and non-deterministic/ML ranking hurts reproducibility.
+- **Decision:** Evaluate every dish candidate through `evaluateDishEligibility` first, group only eligible dishes by `restaurantId` (guaranteeing ≥1 single dish satisfies ALL constraints), and rank lexicographically (`relevance`, `rating`, `price`, `eta`) with original ID as final tie-breaker.
+- **Consequences:** Eliminates split-dish false positives and ensures reproducible search results for evals.
+
+## ADR-021: Deterministic Haversine ETA with Cached City-Centroid Fallback
+
+- **Status:** Accepted (Implemented in Phase 2B)
+- **Context:** Evaluation users lack precise street coordinates, while README mandates `ETA = prep_minutes + travel_time`.
+- **Decision:** Use exact Haversine distance (`R = 6371 km`, intermediate clamped to `[0, 1]`), configurable speed (`20 km/h` default), `travelMinutes = ceil(distanceKm / speed * 60)`, and cache a deterministic per-city restaurant centroid when `profile.lat`/`lng` are null (`locationSource: "city_centroid"`). Never invent user street coordinates.
+- **Consequences:** Predictable, reproducible ETA estimates with transparent provenance metadata.
+
+## ADR-022: Conservative Allergen Policy & Token-Bounded Dish-Name Checks
+
+- **Status:** Accepted (Implemented in Phase 2B)
+- **Context:** All 93 raw `Fish Fry` rows have `allergens: []`, and non-dataset allergens (e.g., `sesame`) are untagged.
+- **Decision:** Combine profile + request allergens (never weaken), match declared tags strictly without conflating categories (`peanut` vs `tree_nut`, `fish` vs `shellfish`), apply conservative token-bounded dish-name conflict patterns for obvious ingredients, flag unsupported allergens / malformed metadata as `ALLERGEN_INFORMATION_INSUFFICIENT`, and always attach an incomplete-metadata disclaimer.
+- **Consequences:** Closes verified raw-data traps while refusing to claim guaranteed allergen safety.

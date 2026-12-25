@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder), **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding), and **Phase 2A** (Better Auth `/api/auth/*`, `POST /api/eval/token`, `GET/PATCH /api/profile`, unified `requireAuth` middleware, and isolated Neon branch integration tests — `2/2` passed) are **complete and verified**. Commerce REST API, `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
+> **Status note:** **Phase 1A** (workspace, `@twiggy/shared`, `apps/api` shell, `apps/web` placeholder), **Phase 1B** (Neon PostgreSQL, Drizzle ORM schema, reviewed SQL migration, and idempotent catalogue seeding), **Phase 2A** (Better Auth `/api/auth/*`, `POST /api/eval/token`, `GET/PATCH /api/profile`, unified `requireAuth` middleware, and isolated Neon branch integration tests — `2/2` passed), and **Phase 2B** (Commerce Catalogue API, deterministic search engine, Haversine ETA, allowlisted DTOs, and M5 dietary/allergen/budget guardrails) are **implemented**. Cart mutation, checkout/order lifecycle, `/mcp`, Gemini agent, SSE streaming, final web UI, and deployments remain **planned**.
 
 ## System Architecture (Planned End State)
 
@@ -148,6 +148,15 @@ sequenceDiagram
 
 1. Proxy `/api/*` through Next.js rewrites (or attach custom subdomains on the same registrable domain) so cookies remain **first-party** and `SameSite=Lax` + `Secure` stay strict.
 2. Only switch `AUTH_COOKIE_SAME_SITE=none` as a documented fallback over HTTPS when same-site routing is unavailable.
+
+## Commerce Search & Guardrail Pipeline (Implemented, Phase 2B)
+
+1. **Auth & Onboarding Gate:** `requireAuth` resolves `req.auth`; `CatalogueService` loads profile and rejects incomplete onboarding (`400 PROFILE_INCOMPLETE`).
+2. **Strict Query Validation:** Zod `.strict()` schemas validate filters, ranges (`minPrice <= maxPrice`, `minSpice <= maxSpice`), sorting, and pagination, rejecting unexpected bypass/ownership parameters.
+3. **Single-JOIN SQL Pre-Filter (Zero N+1):** `restaurants INNER JOIN dishes` selects allowlisted columns only (**omitting `restaurants.description`**) scoped by `profile.city`, open status, cuisine, dietary `veg_type`, Jain flag, price, spice, rating, and case-insensitive substring search — with **no premature SQL `LIMIT`**.
+4. **Deterministic ETA & Eligibility:** Cached per-city centroid (when profile coordinates are null) feeds Haversine distance (`R = 6371 km`, `20 km/h`, `ceil` travel minutes). `evaluateDishEligibility` checks availability, intersected diet, combined allergens (+ token-bounded name rules + unsupported-allergen uncertainty), exact integer INR budget (strict vs inclusive, quantity-multiplied, `>2000` confirmation flag), spice, and ETA.
+5. **Same-Dish Matching & Ranking:** Restaurant search groups only individually eligible dishes by `restaurantId`, so a restaurant matches only when ≥1 single dish satisfies ALL constraints simultaneously. Results sort deterministically (`relevance`, `rating`, `price`, `eta`) with original ID as final tie-breaker, then paginate.
+6. **Honest No-Match & Safe Alternatives:** When strict matches are empty, only non-safety filters (`query`, `cuisine`, `maxEtaMinutes`, `spiceRange`, `minRating`) relax while keeping `city`, `isOpen`, `diet`, `allergens`, and explicit price/total caps enforced.
 
 ## Planned MCP Request Flow (`POST /mcp`, Phase 3)
 
