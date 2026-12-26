@@ -1,13 +1,6 @@
-import {
-  generateText,
-  isStepCount,
-  jsonSchema,
-  tool,
-  type LanguageModel,
-  type ModelMessage,
-  type ToolSet,
-} from "ai";
-import { type McpToolName } from "@twiggy/shared";
+import crypto from "node:crypto";
+import { type ApprovalState, type McpToolName, type SseEventEnvelope } from "@twiggy/shared";
+import { isStepCount, jsonSchema, streamText, tool, type LanguageModel, type ToolSet } from "ai";
 import { type ProfileService } from "../auth/profile-service.js";
 import { HttpError } from "../middleware/error-handler.js";
 import {
@@ -21,12 +14,13 @@ import {
   type StoredPendingApproval,
 } from "./agent-schemas.js";
 import {
+  detectDeterministicFastPath,
   hasAutoConfirmBypassAttempt,
   hasCancelOrderIntent,
   hasClearCartIntent,
   isExplicitApprovalMessage,
 } from "./approval-gate.js";
-import { type ConversationStore } from "./conversation-store.js";
+import { type ConversationRepository, type TurnLease } from "./conversation-store.js";
 import { computeInternalTokenTtlMs, type InternalMcpAuthService } from "./internal-mcp-auth.js";
 import {
   compactToolResultForModel,
@@ -48,18 +42,23 @@ export interface AgentOrchestratorDeps {
   mcpUrl: string;
   internalMcpAuth: InternalMcpAuthService;
   profileService: ProfileService;
-  conversationStore: ConversationStore;
+  conversationRepo: ConversationRepository;
   mcpClientFactory?: McpClientFactory;
   config?: Partial<AgentConfig>;
   now?: () => Date;
 }
 
+export interface ChatTurnParams {
+  userId: string;
+  message: string;
+  conversationId?: string;
+  clientMessageId?: string;
+  abortSignal?: AbortSignal;
+  onEvent?: (event: SseEventEnvelope) => void;
+}
+
 export interface AgentOrchestrator {
-  chat(params: {
-    userId: string;
-    message: string;
-    conversationId?: string;
-  }): Promise<AgentChatResponse>;
+  chat(params: ChatTurnParams): Promise<AgentChatResponse>;
 }
 
 const MUTATING_TOOLS = new Set<McpToolName>([
@@ -137,53 +136,83 @@ function extractRecommendations(
   return recs;
 }
 
+function summarizeToolStart(toolName: McpToolName, args: Record<string, unknown>): string {
+  switch (toolName) {
+    case "search_restaurants":
+      return "Searching open restaurants";
+    case "get_menu":
+      return `Checking menu at ${String(args.restaurant_id ?? "restaurant")}`;
+    case "add_to_cart":
+      if (args.mode === "clear") return "Clearing your cart";
+      if (args.mode === "remove") return `Removing ${String(args.dish_id ?? "item")} from cart`;
+      if (args.mode === "replace") return "Swapping cart item safely";
+      return "Updating your cart";
+    case "view_cart":
+      return "Checking your cart";
+    case "preview_order":
+      return "Preparing order preview";
+    case "place_order":
+      return "Placing your order";
+    case "track_order":
+      return "Checking live order status";
+    case "cancel_order":
+      return "Cancelling your order";
+  }
+}
+
 function summarizeToolSuccess(
   toolName: McpToolName,
   structured: Record<string, unknown> | null,
 ): string {
-  if (!structured) return `${toolName} completed.`;
+  if (!structured) return `${toolName} completed`;
   switch (toolName) {
     case "search_restaurants": {
       const total = (structured.pagination as { total?: number } | undefined)?.total ?? 0;
-      return `Found ${total} matching restaurant(s).`;
+      return `Found ${total} matching restaurant(s)`;
     }
     case "get_menu": {
       const rest = structured.restaurant as
         { name?: string; orderableItemCount?: number } | undefined;
-      return `Loaded menu for ${rest?.name ?? "restaurant"} (${rest?.orderableItemCount ?? 0} orderable).`;
+      return `Checked menu at ${rest?.name ?? "restaurant"} (${rest?.orderableItemCount ?? 0} orderable)`;
     }
     case "add_to_cart": {
       const count = typeof structured.itemCount === "number" ? structured.itemCount : 0;
       const total = typeof structured.totalInr === "number" ? structured.totalInr : 0;
       return count === 0
-        ? "Cart is now empty."
-        : `Cart updated: ${count} item(s), total INR ${total}.`;
+        ? "Cart is now empty"
+        : `Updated cart total to ₹${total} (${count} item(s))`;
     }
     case "view_cart": {
       const count = typeof structured.itemCount === "number" ? structured.itemCount : 0;
       const total = typeof structured.totalInr === "number" ? structured.totalInr : 0;
-      return count === 0 ? "Cart is empty." : `Cart has ${count} item(s), total INR ${total}.`;
+      return count === 0 ? "Your cart is empty" : `Cart has ${count} item(s), total ₹${total}`;
     }
     case "preview_order": {
       const total = typeof structured.totalInr === "number" ? structured.totalInr : 0;
-      return `Order preview ready (total INR ${total}); awaiting explicit user approval.`;
+      return `Waiting for your confirmation (₹${total})`;
     }
     case "place_order": {
       if (structured.status === "ADDITIONAL_CONFIRMATION_REQUIRED") {
-        return `Additional approval required (round 2, total INR ${structured.totalInr ?? "?"}).`;
+        return `Additional approval required (₹${structured.totalInr ?? "?"})`;
       }
-      return `Order created (total INR ${structured.totalInr ?? "?"}).`;
+      return `Order placed (₹${structured.totalInr ?? "?"})`;
     }
     case "track_order":
-      return `Order status: ${String(structured.status ?? "unknown")}.`;
+      return `Order status: ${String(structured.status ?? "unknown")}`;
     case "cancel_order":
-      return `Order status after cancel: ${String(structured.status ?? "unknown")}.`;
+      return `Order status: ${String(structured.status ?? "unknown")}`;
   }
 }
 
+function isHinglish(text: string): boolean {
+  return /\b(hai|hain|kar|karo|de|do|dikha|dikhao|kya|mera|meri|isko|nahi|nhi|haan|ha|rehne|kaha|kahan|pahucha|bhai|andar|chahiye|accha|acha)\b/i.test(
+    text,
+  );
+}
+
 /**
- * Orchestrates Gemini with the real authenticated `/mcp` server through a
- * controlled, bounded, approval-gated agent loop.
+ * Shared orchestrator powering both `POST /api/agent/chat` (JSON) and
+ * `POST /api/agent/chat/stream` (real AI SDK `streamText()` SSE).
  */
 export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrchestrator {
   const cfg: AgentConfig = {
@@ -194,9 +223,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
   const now = deps.now ?? (() => new Date());
 
   return {
-    async chat({ userId, message, conversationId }): Promise<AgentChatResponse> {
+    async chat(params: ChatTurnParams): Promise<AgentChatResponse> {
+      const { userId, message, conversationId, clientMessageId, abortSignal, onEvent } = params;
       const startMono = performance.now();
       const roundMs = (t0: number, t1 = performance.now()) => Math.max(0, Math.round(t1 - t0));
+      const turnId = crypto.randomUUID();
       const trace: AgentToolTraceItem[] = [];
       const modelStepDurationsMs: number[] = [];
       const toolCallDurationsMs: Array<{ tool: string; durationMs: number; isError: boolean }> = [];
@@ -207,7 +238,43 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       let mcpToolDiscoveryMs = 0;
       let initialCartFetchMs = 0;
       let cleanupMs = 0;
+      let ttfeMs: number | undefined;
+      let ttftMs: number | null = null;
+      let eventSeq = 0;
       let modelStepIndex = 0;
+      let lease: TurnLease | null = null;
+
+      const emitStream = (event: SseEventEnvelope["event"], payload: Record<string, unknown>) => {
+        eventSeq += 1;
+        if (ttfeMs === undefined) {
+          ttfeMs = roundMs(startMono);
+        }
+        onEvent?.({
+          event,
+          conversationId: activeConvId,
+          turnId,
+          seq: eventSeq,
+          timestamp: now().toISOString(),
+          payload,
+        });
+      };
+
+      const emitTrace = (
+        event: AgentTraceEventType,
+        summary: string,
+        extra?: { tool?: string; status?: AgentToolTraceItem["status"]; durationMs?: number },
+      ) => {
+        const item: AgentToolTraceItem = {
+          event,
+          summary,
+          tool: extra?.tool,
+          status: extra?.status,
+          durationMs: extra?.durationMs,
+          timestamp: now().toISOString(),
+        };
+        trace.push(item);
+        emitStream(event, item as unknown as Record<string, unknown>);
+      };
 
       const buildTimings = () => ({
         profileLoadMs,
@@ -220,24 +287,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
         toolCallDurationsMs: [...toolCallDurationsMs],
         cleanupMs,
         totalMs: roundMs(startMono),
+        ttfeMs,
+        ttftMs,
       });
 
-      const emit = (
-        event: AgentTraceEventType,
-        summary: string,
-        extra?: { tool?: string; status?: AgentToolTraceItem["status"]; durationMs?: number },
-      ) => {
-        trace.push({
-          event,
-          summary,
-          tool: extra?.tool,
-          status: extra?.status,
-          durationMs: extra?.durationMs,
-          timestamp: now().toISOString(),
-        });
-      };
-
-      // 1. Validate profile completeness & fetch minimal context (never leaks address/secrets)
+      // 1. Validate profile completeness
       const tProf = performance.now();
       const profileResp = await deps.profileService.getProfile(userId);
       profileLoadMs = roundMs(tProf);
@@ -250,39 +304,166 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       }
       const profile = profileResp.profile;
 
-      // 2. Load/create owned conversation & bump turn number
+      // 2. Load/create persistent owned conversation
       const tConv = performance.now();
-      const conv = deps.conversationStore.getOrCreate(userId, conversationId);
-      conv.turnNumber += 1;
-      const currentTurnNumber = conv.turnNumber;
+      const conv = await deps.conversationRepo.loadOrCreateForTurn(userId, conversationId);
+      const activeConvId = conv.id;
       conversationLoadMs = roundMs(tConv);
 
-      // 3. Mint short-lived, user-bound internal MCP bearer credential with safety margin
-      //    above request timeout (always revoked immediately in finally).
+      // 3. Idempotent duplicate clientMessageId replay (no re-execution of mutations or Gemini!)
+      if (clientMessageId) {
+        const dup = await deps.conversationRepo.findDuplicateTurnResponse(
+          userId,
+          conv.id,
+          clientMessageId,
+        );
+        if (dup) {
+          if (dup.duplicateInProgress) {
+            throw new HttpError(
+              409,
+              "DUPLICATE_MESSAGE_IN_PROGRESS",
+              "This message is already being processed.",
+            );
+          }
+          const replay: AgentChatResponse = {
+            conversationId: conv.id,
+            message: String(dup.message ?? "Previous response retrieved."),
+            status: (dup.status as AgentChatResponse["status"]) ?? "completed",
+            recommendations: Array.isArray(dup.recommendations)
+              ? (dup.recommendations as AgentRecommendation[])
+              : [],
+            trace: Array.isArray(dup.trace) ? (dup.trace as AgentToolTraceItem[]) : [],
+            cart: (dup.cart as Record<string, unknown> | null) ?? null,
+            pendingApproval:
+              (dup.pendingApproval as PendingApprovalSummary | null | undefined) ?? null,
+            approvalState: (dup.approvalState as ApprovalState | undefined) ?? conv.approvalState,
+            lastOrderId: (dup.lastOrderId as string | null | undefined) ?? conv.lastOrderId,
+            usage: (dup.usage as AgentChatResponse["usage"]) ?? {
+              modelId: "idempotent-replay",
+              inputTokens: 0,
+              outputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 0,
+              toolCallCount: 0,
+              modelStepCount: 0,
+              costStatus: "unavailable",
+              costNote: "Replayed stored turn response; zero new provider tokens used.",
+            },
+            latencyMs: roundMs(startMono),
+            timings: buildTimings(),
+          };
+          emitStream("conversation_started", { conversationId: conv.id, replayed: true });
+          emitStream("text_delta", { delta: replay.message });
+          emitStream("response_completed", { status: replay.status, replayed: true });
+          return replay;
+        }
+      }
+
+      // 4. Acquire durable DB-backed turn lease (never holds a PG tx open during Gemini calls!)
+      lease = await deps.conversationRepo.acquireTurnLease(userId, conv.id);
+      const currentTurnNumber = conv.turnNumber + 1;
+
+      emitStream("conversation_started", {
+        conversationId: conv.id,
+        title: conv.title,
+        approvalState: conv.approvalState,
+      });
+      emitStream("message_started", { turnId, turnNumber: currentTurnNumber });
+
+      // 5. Mint short-lived user-bound internal MCP token (TTL = timeoutMs + 15s, revoked in finally)
       const tMint = performance.now();
       const internalCred = deps.internalMcpAuth.mintForUser(
         userId,
         computeInternalTokenTtlMs(cfg.timeoutMs),
       );
       internalCredMintMs = roundMs(tMint);
-      let mcpSession: Awaited<ReturnType<McpClientFactory>> | null = null;
 
+      let mcpSession: Awaited<ReturnType<McpClientFactory>> | null = null;
       let totalToolCalls = 0;
       let mutatedThisTurn = false;
       let orderCreatedThisTurn = false;
       let approvalRequiredThisTurn = false;
       let placeOrderAlreadyAttempted = false;
       let cartState: Record<string, unknown> | null = null;
-      let recommendations: AgentRecommendation[] = [];
+      let recommendations: AgentRecommendation[] = [...conv.lastRecommendations];
       let pendingApproval: StoredPendingApproval | null = conv.pendingApproval;
+      let nextApprovalState: ApprovalState = conv.approvalState;
+      let nextLastOrderId: string | null = conv.lastOrderId;
       const seenCallSignatures = new Map<string, { result: string; isError: boolean }>();
 
-      // Sequential mutex for state-changing tools so parallel calls never race cart/confirmations.
       let mutationQueue: Promise<unknown> = Promise.resolve();
       const runSequentially = <T>(fn: () => Promise<T>): Promise<T> => {
         const next = mutationQueue.then(fn, fn);
         mutationQueue = next.catch(() => {});
         return next;
+      };
+
+      const finishTurn = async (params: {
+        assistantText: string;
+        status: AgentChatResponse["status"];
+        usage: AgentChatResponse["usage"];
+        errorDiagnostic?: AgentChatResponse["errorDiagnostic"];
+        persist?: boolean;
+      }): Promise<AgentChatResponse> => {
+        const tClean = performance.now();
+        await mcpSession?.close().catch(() => {});
+        internalCred.revoke();
+        mcpSession = null;
+        cleanupMs = roundMs(tClean);
+
+        const publicApproval = toPublicPendingApproval(pendingApproval);
+        const timings = buildTimings();
+
+        if (params.persist !== false) {
+          await deps.conversationRepo.commitTurn({
+            userId,
+            conversationId: conv.id,
+            lockToken: lease?.lockToken,
+            userMessage: message,
+            assistantMessage: params.assistantText,
+            clientMessageId,
+            assistantMetadata: {
+              status: params.status,
+              recommendations,
+              trace,
+              cart: cartState,
+              pendingApproval: publicApproval,
+              approvalState: nextApprovalState,
+              lastOrderId: nextLastOrderId,
+              usage: params.usage,
+            },
+            nextApprovalState,
+            nextPendingApproval: pendingApproval,
+            nextRecommendations: recommendations,
+            nextLastOrderId,
+            turnNumber: currentTurnNumber,
+          });
+          lease = null;
+        }
+
+        emitStream("usage", params.usage as unknown as Record<string, unknown>);
+        emitTrace("response_completed", `Turn finished (${params.status})`, {
+          status:
+            params.status === "rate_limited" || params.status === "provider_unavailable"
+              ? "failed"
+              : "info",
+        });
+
+        return {
+          conversationId: conv.id,
+          message: params.assistantText,
+          status: params.status,
+          recommendations,
+          trace,
+          cart: cartState,
+          pendingApproval: publicApproval,
+          approvalState: nextApprovalState,
+          lastOrderId: nextLastOrderId,
+          usage: params.usage,
+          latencyMs: roundMs(startMono),
+          timings,
+          ...(params.errorDiagnostic ? { errorDiagnostic: params.errorDiagnostic } : {}),
+        };
       };
 
       try {
@@ -295,7 +476,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
         mcpConnectMs = mcpSession.timings?.connectMs ?? totalMcpSetupMs;
         mcpToolDiscoveryMs = mcpSession.timings?.toolDiscoveryMs ?? 0;
 
-        // Read live cart snapshot cleanly through MCP view_cart (never direct DB!)
+        // Read authoritative live cart snapshot through MCP view_cart
         const tCart = performance.now();
         const initialCart = await mcpSession.callTool("view_cart", {});
         initialCartFetchMs = roundMs(tCart);
@@ -303,100 +484,334 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           cartState = initialCart.structuredContent;
         }
 
-        // If cartVersion drifted since preview, clear stale pending approval immediately.
         const currentCartVersion =
           typeof cartState?.cartVersion === "number" ? cartState.cartVersion : null;
+        const currentCartItemCount =
+          typeof cartState?.itemCount === "number" ? cartState.itemCount : 0;
+
+        // Clear stale approval if another tab/conversation modified the active cart!
         if (
           pendingApproval &&
           currentCartVersion !== null &&
           pendingApproval.cartVersion !== currentCartVersion
         ) {
           pendingApproval = null;
-          deps.conversationStore.setPendingApproval(userId, conv.id, null);
+          nextApprovalState = "IDLE";
+          await deps.conversationRepo.clearPendingApproval(userId, conv.id, "IDLE");
         }
 
-        // Deterministic approval gate: place_order is exposed ONLY if:
-        //  (a) a valid unexpired pending approval exists from a PRIOR turn, AND
-        //  (b) latest raw user message is an unambiguous standalone affirmative approval.
-        const canAttemptPlaceOrder =
+        const hasValidPendingApproval =
           pendingApproval !== null &&
           pendingApproval.previewTurnNumber < currentTurnNumber &&
-          Date.parse(pendingApproval.expiresAt) > now().getTime() &&
+          Date.parse(pendingApproval.expiresAt) > now().getTime();
+
+        // Check unambiguous deterministic fast paths (still executing commerce actions via MCP!)
+        const fastPath = detectDeterministicFastPath({
+          message,
+          hasValidPendingApproval,
+          cartItemCount: currentCartItemCount,
+          lastRecommendationsCount: conv.lastRecommendations.length,
+        });
+
+        const zeroUsage = (toolCalls: number) =>
+          normalizeAgentUsage({
+            modelId: "deterministic-fast-path",
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            toolCallCount: toolCalls,
+            modelStepCount: 0,
+          });
+
+        if (fastPath?.kind === "APPROVE_PENDING" && pendingApproval) {
+          totalToolCalls = 1;
+          const tTool = performance.now();
+          emitTrace("tool_started", "Placing your order", {
+            tool: "place_order",
+            status: "started",
+          });
+          const res = await mcpSession.callTool("place_order", {
+            confirmation_id: pendingApproval.confirmationId,
+          });
+          const dur = roundMs(tTool);
+          toolCallDurationsMs.push({ tool: "place_order", durationMs: dur, isError: res.isError });
+
+          if (res.isError) {
+            emitTrace("tool_failed", `Could not place order (${res.errorCode ?? "TOOL_ERROR"})`, {
+              tool: "place_order",
+              status: "failed",
+              durationMs: dur,
+            });
+            pendingApproval = null;
+            nextApprovalState = "IDLE";
+            const msg = `Could not place the order (${res.errorCode ?? "ERROR"}). Please review your cart and request a fresh preview.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(1),
+            });
+          }
+
+          const o = res.structuredContent ?? {};
+          const summary = summarizeToolSuccess("place_order", res.structuredContent);
+          emitTrace("tool_completed", summary, {
+            tool: "place_order",
+            status: "completed",
+            durationMs: dur,
+          });
+
+          if (
+            o.status === "ADDITIONAL_CONFIRMATION_REQUIRED" &&
+            typeof o.confirmation_id === "string"
+          ) {
+            pendingApproval = {
+              confirmationId: o.confirmation_id,
+              userId,
+              conversationId: conv.id,
+              cartVersion: currentCartVersion ?? pendingApproval.cartVersion,
+              round: 2,
+              totalInr: Number(o.totalInr ?? pendingApproval.totalInr),
+              expiresAt: String(o.expiresAt ?? now().toISOString()),
+              previewTurnNumber: currentTurnNumber,
+              requiresHighValueConfirmation: Number(o.totalInr ?? 0) > 2000,
+              requiresDefaultBudgetConfirmation: Number(o.totalInr ?? 0) > profile.defaultBudgetInr,
+              reasons: Array.isArray(o.reasons) ? o.reasons.map(String) : [],
+              requiredNextAction: String(
+                o.requiredNextAction ?? "HIGH_VALUE_RECONFIRMATION_REQUIRED",
+              ),
+            };
+            nextApprovalState = "AWAITING_ADDITIONAL_APPROVAL";
+            emitTrace("approval_required", `Additional approval required (₹${o.totalInr ?? "?"})`, {
+              tool: "place_order",
+              status: "info",
+            });
+            const reasonsText = pendingApproval.reasons.join(" ");
+            const msg = isHinglish(message)
+              ? `Ek aur confirmation chahiye (₹${pendingApproval.totalInr}): ${reasonsText} Confirm karne ke liye "haan confirm kar de" reply karein. Abhi order place nahi hua hai.`
+              : `One more confirmation is required for ₹${pendingApproval.totalInr}: ${reasonsText} Reply "confirm" to approve and place the order. No order has been placed yet.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "approval_required",
+              usage: zeroUsage(1),
+            });
+          }
+
+          if (o.status === "ORDER_CREATED") {
+            const ord = (o.order ?? {}) as Record<string, unknown>;
+            nextLastOrderId = typeof ord.id === "string" ? ord.id : nextLastOrderId;
+            pendingApproval = null;
+            nextApprovalState = "ORDER_PLACED";
+            cartState = {
+              ...(cartState ?? {}),
+              items: [],
+              itemCount: 0,
+              subtotalInr: 0,
+              totalInr: 0,
+            };
+            emitTrace("order_created", `Order placed (₹${o.totalInr ?? "?"})`, {
+              tool: "place_order",
+              status: "info",
+            });
+            emitStream("cart_updated", cartState);
+            const msg = isHinglish(message)
+              ? `Order place ho gaya! Total ₹${o.totalInr ?? "?"}, status ${String(ord.status ?? "PLACED")}, ETA ${String(ord.etaMinutes ?? "?")} min.`
+              : `Order placed! Total ₹${o.totalInr ?? "?"}, status ${String(ord.status ?? "PLACED")}, ETA ${String(ord.etaMinutes ?? "?")} min.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(1),
+            });
+          }
+        }
+
+        if (fastPath?.kind === "DECLINE_PENDING") {
+          pendingApproval = null;
+          nextApprovalState = "IDLE";
+          const msg = isHinglish(message)
+            ? "Theek hai, pending order cancel kar diya hai. Cart mein items abhi saved hain—bataiye kya badalna hai?"
+            : "No problem—I cleared the pending order preview. Your cart items are still saved if you'd like to make changes.";
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "completed",
+            usage: zeroUsage(0),
+          });
+        }
+
+        if (fastPath?.kind === "VIEW_CART") {
+          emitTrace("tool_completed", summarizeToolSuccess("view_cart", cartState), {
+            tool: "view_cart",
+            status: "completed",
+            durationMs: initialCartFetchMs,
+          });
+          const items = Array.isArray(cartState?.items)
+            ? (cartState.items as Array<{
+                name: string;
+                quantity: number;
+                lineSubtotalInr: number;
+              }>)
+            : [];
+          const msg =
+            items.length === 0
+              ? isHinglish(message)
+                ? "Aapka cart abhi khaali hai. Kya order karna chahenge?"
+                : "Your cart is currently empty. What would you like to order?"
+              : `Cart (${items.length} line(s), total ₹${String(cartState?.totalInr ?? 0)}): ${items
+                  .map((i) => `${i.quantity}× ${i.name} (₹${i.lineSubtotalInr})`)
+                  .join(", ")}.`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "completed",
+            usage: zeroUsage(1),
+          });
+        }
+
+        if (fastPath?.kind === "TRACK_LAST_ORDER") {
+          if (!conv.lastOrderId) {
+            const msg = isHinglish(message)
+              ? "Is conversation mein abhi koi order nahi mila. Order ID batayein ya naya order place karein."
+              : "I don't see a recent order in this conversation yet. Share an order ID or place an order first.";
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(0),
+            });
+          }
+          totalToolCalls = 1;
+          const tTrack = performance.now();
+          emitTrace("tool_started", "Checking live order status", {
+            tool: "track_order",
+            status: "started",
+          });
+          const tracked = await mcpSession.callTool("track_order", { order_id: conv.lastOrderId });
+          const dur = roundMs(tTrack);
+          toolCallDurationsMs.push({
+            tool: "track_order",
+            durationMs: dur,
+            isError: tracked.isError,
+          });
+          if (tracked.isError || !tracked.structuredContent) {
+            emitTrace("tool_failed", "Could not retrieve order status", {
+              tool: "track_order",
+              status: "failed",
+              durationMs: dur,
+            });
+            const msg = "I could not retrieve the status of your last order right now.";
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(1),
+            });
+          }
+          const tData = tracked.structuredContent;
+          emitTrace("tool_completed", summarizeToolSuccess("track_order", tData), {
+            tool: "track_order",
+            status: "completed",
+            durationMs: dur,
+          });
+          emitStream("order_updated", tData);
+          const msg = isHinglish(message)
+            ? `Aapka order (${String(tData.restaurantName ?? "")}) abhi ${String(tData.status ?? "")} status par hai (ETA ~${String(tData.etaMinutes ?? "?")} min).`
+            : `Your order from ${String(tData.restaurantName ?? "")} is currently ${String(tData.status ?? "")} (predicted ETA ~${String(tData.etaMinutes ?? "?")} min).`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "completed",
+            usage: zeroUsage(1),
+          });
+        }
+
+        if (fastPath?.kind === "CLARIFY_MISSING_ITEM") {
+          nextApprovalState = "AWAITING_CLARIFICATION";
+          const msg = isHinglish(message)
+            ? "Aapko kaunsi dish do karni hai? Pehle dish ka naam batayein ya menu se add karein."
+            : "Which dish would you like two of? Your cart is currently empty—please tell me the dish first.";
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "clarification_needed",
+            usage: zeroUsage(0),
+          });
+        }
+
+        // Standard LLM orchestration path (uses real AI SDK `streamText()`!)
+        const canAttemptPlaceOrder =
+          hasValidPendingApproval &&
           !hasAutoConfirmBypassAttempt(message) &&
           isExplicitApprovalMessage(message);
 
         const allowCancelOrder = hasCancelOrderIntent(message);
         const allowClearCart = hasClearCartIntent(message);
 
-        // Build AI SDK ToolSet directly from MCP `tools/list` schemas.
         const toolSet: ToolSet = {};
-
         for (const discovered of mcpSession.tools) {
           if (discovered.name === "place_order" && !canAttemptPlaceOrder) {
-            // Do NOT expose unrestricted place_order to the model on non-approval turns.
             continue;
           }
 
           const toolName = discovered.name;
-          const description =
-            toolName === "place_order"
-              ? `${discovered.description} (Server supplies the bound confirmation_id automatically for the pending preview.)`
-              : discovered.description;
-
           const exposedSchema =
             toolName === "place_order"
               ? { type: "object", properties: {} }
               : discovered.inputSchema;
 
           toolSet[toolName] = tool({
-            description,
+            description: discovered.description,
             inputSchema: jsonSchema<Record<string, unknown>>(exposedSchema),
             execute: async (rawArgs) => {
               const execSingle = async (): Promise<string> => {
-                // Hard tool execution cap per turn
                 if (totalToolCalls >= cfg.maxToolCalls) {
-                  emit("tool_failed", `Tool limit (${cfg.maxToolCalls}) reached for this turn.`, {
+                  emitTrace("tool_failed", `Tool limit (${cfg.maxToolCalls}) reached`, {
                     tool: toolName,
                     status: "failed",
                   });
                   return JSON.stringify({
                     error: {
                       code: "TOOL_LIMIT_EXCEEDED",
-                      message: `Maximum tool executions (${cfg.maxToolCalls}) reached for this turn. Summarize what you have so far.`,
+                      message: `Maximum tool executions (${cfg.maxToolCalls}) reached. Summarize what you have.`,
                     },
                   });
                 }
 
-                // Server-enforced destructive intent gates
                 if (toolName === "cancel_order" && !allowCancelOrder) {
-                  emit("tool_failed", "Blocked cancel_order without explicit cancel intent.", {
+                  emitTrace("tool_failed", "Blocked cancel_order without explicit intent", {
                     tool: toolName,
                     status: "failed",
                   });
                   return JSON.stringify({
                     error: {
                       code: "EXPLICIT_USER_INTENT_REQUIRED",
-                      message:
-                        "Order cancellation requires explicit user request. Ask the user to confirm cancellation first.",
+                      message: "Cancellation requires explicit user request.",
                     },
                   });
                 }
 
                 if (toolName === "add_to_cart" && rawArgs?.mode === "clear" && !allowClearCart) {
-                  emit("tool_failed", "Blocked cart clear without explicit clear intent.", {
+                  emitTrace("tool_failed", "Blocked cart clear without explicit intent", {
                     tool: toolName,
                     status: "failed",
                   });
                   return JSON.stringify({
                     error: {
                       code: "EXPLICIT_USER_INTENT_REQUIRED",
-                      message:
-                        "Clearing the entire cart requires explicit user confirmation. Ask the user first.",
+                      message: "Clearing the cart requires explicit user confirmation.",
                     },
                   });
                 }
 
-                // Hard approval gate enforcement inside execute too (defense-in-depth)
                 let finalArgs: Record<string, unknown> = { ...(rawArgs ?? {}) };
                 if (toolName === "place_order") {
                   if (
@@ -405,24 +820,21 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                     placeOrderAlreadyAttempted ||
                     approvalRequiredThisTurn
                   ) {
-                    emit("tool_failed", "Blocked unauthorized or repeated place_order attempt.", {
+                    emitTrace("tool_failed", "Blocked unauthorized place_order attempt", {
                       tool: toolName,
                       status: "failed",
                     });
                     return JSON.stringify({
                       error: {
                         code: "APPROVAL_REQUIRED",
-                        message:
-                          "Cannot place order without a fresh explicit user confirmation turn. Present the preview/challenge and wait for the user.",
+                        message: "Cannot place order without explicit confirmation in a new turn.",
                       },
                     });
                   }
                   placeOrderAlreadyAttempted = true;
-                  // Server ALWAYS injects its own bound confirmation_id — never trust model/chat text!
                   finalArgs = { confirmation_id: pendingApproval.confirmationId };
                 }
 
-                // Duplicate identical call guard (prevents wasted free-tier loops & double mutations)
                 const sig = `${toolName}:${JSON.stringify(finalArgs)}`;
                 const prior = seenCallSignatures.get(sig);
                 if (prior) {
@@ -431,21 +843,25 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
 
                 totalToolCalls += 1;
                 const tStart = performance.now();
-                emit("tool_started", `Calling ${toolName}`, {
+                emitTrace("tool_started", summarizeToolStart(toolName, finalArgs), {
                   tool: toolName,
                   status: "started",
                 });
 
                 const result = await mcpSession!.callTool(toolName, finalArgs);
                 const durationMs = roundMs(tStart);
-                toolCallDurationsMs.push({ tool: toolName, durationMs, isError: result.isError });
+                toolCallDurationsMs.push({
+                  tool: toolName,
+                  durationMs,
+                  isError: result.isError,
+                });
 
                 if (result.isError) {
-                  emit("tool_failed", `${toolName} failed (${result.errorCode ?? "TOOL_ERROR"}).`, {
-                    tool: toolName,
-                    status: "failed",
-                    durationMs,
-                  });
+                  emitTrace(
+                    "tool_failed",
+                    `${toolName} failed (${result.errorCode ?? "TOOL_ERROR"})`,
+                    { tool: toolName, status: "failed", durationMs },
+                  );
                   const errPayload =
                     result.text ||
                     JSON.stringify({ error: { code: result.errorCode ?? "TOOL_ERROR" } });
@@ -454,23 +870,22 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 }
 
                 const summary = summarizeToolSuccess(toolName, result.structuredContent);
-                emit("tool_completed", summary, {
+                emitTrace("tool_completed", summary, {
                   tool: toolName,
                   status: "completed",
                   durationMs,
                 });
 
-                // Track live state transitions cleanly (never leak raw confirmation_id in traces)
                 if (toolName === "search_restaurants" || toolName === "get_menu") {
                   recommendations = extractRecommendations(toolName, result.structuredContent);
+                  emitStream("recommendations", { recommendations });
                 } else if (toolName === "add_to_cart" || toolName === "view_cart") {
                   cartState = result.structuredContent;
                   if (toolName === "add_to_cart") {
                     mutatedThisTurn = true;
-                    // Any cart edit invalidates pending approval server-side too!
                     pendingApproval = null;
-                    deps.conversationStore.setPendingApproval(userId, conv.id, null);
-                    emit("cart_updated", summary, { tool: toolName, status: "info" });
+                    nextApprovalState = "IDLE";
+                    emitTrace("cart_updated", summary, { tool: toolName, status: "info" });
                   }
                 } else if (toolName === "preview_order" && result.structuredContent) {
                   mutatedThisTurn = true;
@@ -503,51 +918,46 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                       reasons,
                       requiredNextAction: String(p.requiredNextAction ?? "CONFIRM_AND_PLACE_ORDER"),
                     };
-                    deps.conversationStore.setPendingApproval(userId, conv.id, pendingApproval);
+                    nextApprovalState = "AWAITING_ORDER_APPROVAL";
                     approvalRequiredThisTurn = true;
-                    emit(
-                      "approval_required",
-                      `Approval required for preview (total INR ${pendingApproval.totalInr}).`,
-                      { tool: toolName, status: "info" },
-                    );
+                    emitTrace("approval_required", summary, { tool: toolName, status: "info" });
                   }
                 } else if (toolName === "place_order" && result.structuredContent) {
                   mutatedThisTurn = true;
                   const o = result.structuredContent;
-                  if (o.status === "ADDITIONAL_CONFIRMATION_REQUIRED") {
-                    if (typeof o.confirmation_id === "string") {
-                      pendingApproval = {
-                        confirmationId: o.confirmation_id,
-                        userId,
-                        conversationId: conv.id,
-                        cartVersion:
-                          typeof cartState?.cartVersion === "number"
-                            ? cartState.cartVersion
-                            : (pendingApproval?.cartVersion ?? 1),
-                        round: 2,
-                        totalInr: Number(o.totalInr ?? pendingApproval?.totalInr ?? 0),
-                        expiresAt: String(o.expiresAt ?? now().toISOString()),
-                        previewTurnNumber: currentTurnNumber,
-                        requiresHighValueConfirmation: Number(o.totalInr ?? 0) > 2000,
-                        requiresDefaultBudgetConfirmation:
-                          Number(o.totalInr ?? 0) > profile.defaultBudgetInr,
-                        reasons: Array.isArray(o.reasons) ? o.reasons.map(String) : [],
-                        requiredNextAction: String(
-                          o.requiredNextAction ?? "HIGH_VALUE_RECONFIRMATION_REQUIRED",
-                        ),
-                      };
-                      deps.conversationStore.setPendingApproval(userId, conv.id, pendingApproval);
-                    }
+                  if (
+                    o.status === "ADDITIONAL_CONFIRMATION_REQUIRED" &&
+                    typeof o.confirmation_id === "string"
+                  ) {
+                    pendingApproval = {
+                      confirmationId: o.confirmation_id,
+                      userId,
+                      conversationId: conv.id,
+                      cartVersion:
+                        typeof cartState?.cartVersion === "number"
+                          ? cartState.cartVersion
+                          : (pendingApproval?.cartVersion ?? 1),
+                      round: 2,
+                      totalInr: Number(o.totalInr ?? pendingApproval?.totalInr ?? 0),
+                      expiresAt: String(o.expiresAt ?? now().toISOString()),
+                      previewTurnNumber: currentTurnNumber,
+                      requiresHighValueConfirmation: Number(o.totalInr ?? 0) > 2000,
+                      requiresDefaultBudgetConfirmation:
+                        Number(o.totalInr ?? 0) > profile.defaultBudgetInr,
+                      reasons: Array.isArray(o.reasons) ? o.reasons.map(String) : [],
+                      requiredNextAction: String(
+                        o.requiredNextAction ?? "HIGH_VALUE_RECONFIRMATION_REQUIRED",
+                      ),
+                    };
+                    nextApprovalState = "AWAITING_ADDITIONAL_APPROVAL";
                     approvalRequiredThisTurn = true;
-                    emit(
-                      "approval_required",
-                      `Round-2 approval required (total INR ${o.totalInr ?? "?"}). No order created.`,
-                      { tool: toolName, status: "info" },
-                    );
+                    emitTrace("approval_required", summary, { tool: toolName, status: "info" });
                   } else if (o.status === "ORDER_CREATED") {
+                    const ord = (o.order ?? {}) as Record<string, unknown>;
+                    nextLastOrderId = typeof ord.id === "string" ? ord.id : nextLastOrderId;
                     orderCreatedThisTurn = true;
                     pendingApproval = null;
-                    deps.conversationStore.setPendingApproval(userId, conv.id, null);
+                    nextApprovalState = "ORDER_PLACED";
                     cartState = {
                       ...(cartState ?? {}),
                       items: [],
@@ -555,13 +965,13 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                       subtotalInr: 0,
                       totalInr: 0,
                     };
-                    emit("order_created", `Order placed (total INR ${o.totalInr ?? "?"}).`, {
-                      tool: toolName,
-                      status: "info",
-                    });
+                    emitTrace("order_created", summary, { tool: toolName, status: "info" });
                   }
-                } else if (toolName === "cancel_order") {
+                } else if (toolName === "cancel_order" && result.structuredContent) {
                   mutatedThisTurn = true;
+                  emitStream("order_updated", result.structuredContent);
+                } else if (toolName === "track_order" && result.structuredContent) {
+                  emitStream("order_updated", result.structuredContent);
                 }
 
                 const compact = compactToolResultForModel(
@@ -579,6 +989,15 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           });
         }
 
+        const cartItems = Array.isArray(cartState?.items)
+          ? (cartState.items as Array<{
+              dishId: string;
+              name: string;
+              quantity: number;
+              spiceLevel?: number;
+            }>)
+          : [];
+
         const dynamicContext = buildDynamicContext({
           profile: {
             city: profile.city,
@@ -593,35 +1012,44 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                   typeof (cartState.restaurant as { name?: string } | null)?.name === "string"
                     ? (cartState.restaurant as { name: string }).name
                     : null,
-                itemCount: Number(cartState.itemCount ?? 0),
+                itemCount: currentCartItemCount,
                 totalInr: Number(cartState.totalInr ?? 0),
+                items: cartItems,
                 activeConstraints:
                   cartState.activeConstraints && typeof cartState.activeConstraints === "object"
                     ? (cartState.activeConstraints as Record<string, unknown>)
                     : {},
               }
             : null,
+          lastRecommendations: conv.lastRecommendations,
+          lastOrderId: conv.lastOrderId,
+          approvalState: nextApprovalState,
           pendingApproval: toPublicPendingApproval(pendingApproval),
           placeOrderEnabled: canAttemptPlaceOrder,
         });
 
-        const messages: ModelMessage[] = [...conv.messages, { role: "user", content: message }];
+        const timeoutSignal = AbortSignal.timeout(cfg.timeoutMs);
+        const combinedSignal = abortSignal
+          ? AbortSignal.any([timeoutSignal, abortSignal])
+          : timeoutSignal;
 
-        const abortSignal = AbortSignal.timeout(cfg.timeoutMs);
         const providerOptions = buildGeminiProviderOptions(deps.thinkingLevel ?? "minimal");
         let lastStepStart = performance.now();
+        let accumulatedText = "";
+
+        emitStream("agent_status", { status: "thinking" });
 
         try {
-          const gen = await generateText({
+          const streamResult = streamText({
             model: deps.getModel(),
             system: `${TWIGGY_GENIE_SYSTEM_PROMPT}\n\n${dynamicContext}`,
-            messages,
+            messages: [...conv.recentMessages, { role: "user", content: message }],
             tools: toolSet,
             providerOptions,
             stopWhen: isStepCount(cfg.maxSteps),
             maxOutputTokens: cfg.maxOutputTokens,
             maxRetries: 0,
-            abortSignal,
+            abortSignal: combinedSignal,
             onStepFinish: () => {
               const nowMono = performance.now();
               modelStepDurationsMs.push(roundMs(lastStepStart, nowMono));
@@ -630,15 +1058,35 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             },
           });
 
+          for await (const part of streamResult.fullStream) {
+            if (part.type === "error") {
+              throw (part as { error: unknown }).error;
+            }
+            if (part.type === "text-delta") {
+              const delta =
+                (part as { text?: string; delta?: string }).text ??
+                (part as { delta?: string }).delta ??
+                "";
+              if (delta.length > 0) {
+                if (ttftMs === null) {
+                  ttftMs = roundMs(startMono);
+                }
+                accumulatedText += delta;
+                emitStream("text_delta", { delta });
+              }
+            }
+          }
+
+          const finalUsage = await Promise.resolve(streamResult.totalUsage).catch(() => undefined);
+          const steps = await Promise.resolve(streamResult.steps).catch(() => []);
+
           const assistantText =
-            gen.text.trim() ||
+            accumulatedText.trim() ||
             fallbackSummaryText({
               approvalRequiredThisTurn,
               orderCreatedThisTurn,
               pendingApproval,
             });
-
-          deps.conversationStore.appendTurn(userId, conv.id, message, assistantText);
 
           const status: AgentChatResponse["status"] = approvalRequiredThisTurn
             ? "approval_required"
@@ -646,124 +1094,82 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               ? "clarification_needed"
               : "completed";
 
-          emit("response_completed", `Turn finished (${status}).`, { status: "info" });
+          if (status === "clarification_needed") {
+            nextApprovalState = "AWAITING_CLARIFICATION";
+          } else if (status === "completed" && !pendingApproval && !orderCreatedThisTurn) {
+            nextApprovalState = "IDLE";
+          }
 
-          const tClean = performance.now();
-          await mcpSession?.close().catch(() => {});
-          internalCred.revoke();
-          mcpSession = null;
-          cleanupMs = roundMs(tClean);
-
-          return {
-            conversationId: conv.id,
-            message: assistantText,
+          return await finishTurn({
+            assistantText,
             status,
-            recommendations,
-            trace,
-            cart: cartState,
-            pendingApproval: toPublicPendingApproval(pendingApproval),
             usage: normalizeAgentUsage({
               modelId: deps.modelId,
-              usage: gen.totalUsage ?? gen.usage,
+              usage: finalUsage,
               toolCallCount: totalToolCalls,
-              modelStepCount: gen.steps.length,
+              modelStepCount: steps.length || modelStepIndex,
             }),
-            latencyMs: roundMs(startMono),
-            timings: buildTimings(),
-          };
+          });
         } catch (providerErr) {
           const stepElapsed = roundMs(lastStepStart);
+          const abortSource = abortSignal?.aborted
+            ? "client_abort"
+            : timeoutSignal.aborted
+              ? "timeout"
+              : "none";
+
           const classified = classifyProviderError(providerErr, deps.modelId, {
             elapsedMs: stepElapsed,
             failedStep: modelStepIndex + 1,
-            abortSource: abortSignal.aborted ? "timeout" : "none",
+            abortSource,
           });
 
-          const tClean = performance.now();
-          await mcpSession?.close().catch(() => {});
-          internalCred.revoke();
-          mcpSession = null;
-          cleanupMs = roundMs(tClean);
-
-          // Truthful recovery when a tool mutated commerce state before model generation failed!
           if (mutatedThisTurn) {
             const recoveryMsg = orderCreatedThisTurn
               ? "Your order was placed successfully, though I hit a temporary issue formatting the final reply. Please check your order status."
               : approvalRequiredThisTurn && pendingApproval
-                ? `Your order preview is ready (total INR ${pendingApproval.totalInr}) and awaits your explicit confirmation. I hit a temporary model issue while formatting the reply.`
-                : "Your cart or order state was updated, though I hit a temporary issue finishing my response. Please view your cart to verify the latest state.";
+                ? `Your order preview is ready (total ₹${pendingApproval.totalInr}) and awaits your explicit confirmation. I hit a temporary issue formatting the reply.`
+                : "Your cart or order state was updated, though I hit a temporary issue finishing my response. Please view your cart to verify.";
 
-            deps.conversationStore.appendTurn(userId, conv.id, message, recoveryMsg);
-            emit("response_completed", "Recovered truthfully after model error post-mutation.", {
-              status: "info",
-            });
-
-            return {
-              conversationId: conv.id,
-              message: recoveryMsg,
+            emitStream("text_delta", { delta: recoveryMsg });
+            return await finishTurn({
+              assistantText: recoveryMsg,
               status: "recovered_after_model_error",
-              recommendations,
-              trace,
-              cart: cartState,
-              pendingApproval: toPublicPendingApproval(pendingApproval),
               usage: normalizeAgentUsage({
                 modelId: deps.modelId,
                 toolCallCount: totalToolCalls,
                 modelStepCount: modelStepIndex,
               }),
-              latencyMs: roundMs(startMono),
-              timings: buildTimings(),
               errorDiagnostic: classified.diagnostic,
-            };
-          }
-
-          if (classified.code === "RATE_LIMITED" || classified.code === "QUOTA_EXHAUSTED") {
-            emit("response_completed", `Provider rate/quota limit (${classified.code}).`, {
-              status: "failed",
             });
-            return {
-              conversationId: conv.id,
-              message: classified.message,
-              status: "rate_limited",
-              recommendations,
-              trace,
-              cart: cartState,
-              pendingApproval: toPublicPendingApproval(pendingApproval),
-              usage: normalizeAgentUsage({
-                modelId: deps.modelId,
-                toolCallCount: totalToolCalls,
-                modelStepCount: modelStepIndex,
-              }),
-              latencyMs: roundMs(startMono),
-              timings: buildTimings(),
-              errorDiagnostic: classified.diagnostic,
-            };
           }
 
-          emit("response_completed", `Provider unavailable (${classified.code}).`, {
-            status: "failed",
-          });
-          return {
-            conversationId: conv.id,
+          const isRate =
+            classified.code === "RATE_LIMITED" || classified.code === "QUOTA_EXHAUSTED";
+          emitStream("error", {
+            code: classified.code,
             message: classified.message,
-            status: "provider_unavailable",
-            recommendations,
-            trace,
-            cart: cartState,
-            pendingApproval: toPublicPendingApproval(pendingApproval),
+          });
+
+          return await finishTurn({
+            assistantText: classified.message,
+            status: isRate ? "rate_limited" : "provider_unavailable",
             usage: normalizeAgentUsage({
               modelId: deps.modelId,
               toolCallCount: totalToolCalls,
               modelStepCount: modelStepIndex,
             }),
-            latencyMs: roundMs(startMono),
-            timings: buildTimings(),
             errorDiagnostic: classified.diagnostic,
-          };
+            persist: abortSource !== "client_abort",
+          });
         }
       } finally {
         await mcpSession?.close().catch(() => {});
         internalCred.revoke();
+        if (lease) {
+          await deps.conversationRepo.releaseTurnLease(lease).catch(() => {});
+          lease = null;
+        }
       }
     },
   };
@@ -778,7 +1184,7 @@ function fallbackSummaryText(params: {
     return "Your order has been placed successfully.";
   }
   if (params.approvalRequiredThisTurn && params.pendingApproval) {
-    return `Please review and reply "confirm" to approve this order (round ${params.pendingApproval.round}, total INR ${params.pendingApproval.totalInr}).`;
+    return `Please review and reply "confirm" to approve this order (round ${params.pendingApproval.round}, total ₹${params.pendingApproval.totalInr}).`;
   }
   return "Done! Let me know what you'd like to do next.";
 }

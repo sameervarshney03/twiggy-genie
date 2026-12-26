@@ -188,6 +188,120 @@ export function createOrderCartRouter(params: {
     })().catch(next);
   });
 
+  /**
+   * Live authenticated SSE order tracking (`GET /api/orders/:orderId/stream`).
+   * - Verifies ownership BEFORE opening SSE headers (`404 ORDER_NOT_FOUND` on foreign/missing).
+   * - Emits initial authoritative status immediately, then schedules next check
+   *   strictly around the next simulated transition timestamp (no unbounded tight polling).
+   * - Stops and closes cleanly on `DELIVERED`, `CANCELLED`, or client disconnect.
+   */
+  router.get("/api/orders/:orderId/stream", requireAuth, (req, res, next) => {
+    void (async () => {
+      if (!req.auth) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required.");
+      const userId = req.auth.userId;
+      const parsedParam = orderIdParamSchema.safeParse(req.params);
+      if (!parsedParam.success) {
+        throw new HttpError(400, "VALIDATION_ERROR", formatValidationError(parsedParam.error));
+      }
+      const orderId = parsedParam.data.orderId;
+
+      // Authenticate ownership & fetch initial authoritative status BEFORE opening stream.
+      const initial = await checkoutOrderService.trackOrder(userId, orderId);
+
+      res.status(200);
+      res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("Connection", "keep-alive");
+      res.setHeader("X-Accel-Buffering", "no");
+      res.flushHeaders();
+
+      let closed = false;
+      let seq = 0;
+      let lastStatus = initial.status;
+      let timer: NodeJS.Timeout | null = null;
+      let heartbeat: NodeJS.Timeout | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (timer) clearTimeout(timer);
+        if (heartbeat) clearInterval(heartbeat);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      const emitStatus = (tracking: typeof initial) => {
+        seq += 1;
+        const eventType = tracking.isTerminal ? "order_terminal" : "order_status";
+        res.write(
+          `event: ${eventType}\ndata: ${JSON.stringify({
+            event: eventType,
+            orderId: tracking.orderId,
+            seq,
+            timestamp: new Date().toISOString(),
+            payload: {
+              orderId: tracking.orderId,
+              status: tracking.status,
+              restaurantName: tracking.restaurantName,
+              etaMinutes: tracking.etaMinutes,
+              elapsedSeconds: tracking.elapsedSeconds,
+              canCancel: tracking.canCancel,
+              isTerminal: tracking.isTerminal,
+              updatedAt: tracking.updatedAt,
+              cancelledAt: tracking.cancelledAt,
+              timeline: tracking.timeline,
+              simulationNotice: tracking.simulationNotice,
+            },
+          })}\n\n`,
+        );
+      };
+
+      const nextDelayMs = (tracking: typeof initial): number => {
+        const upcoming = tracking.timeline.find((step) => !step.reached);
+        if (!upcoming) return 5_000;
+        const remainingSec = upcoming.expectedOffsetSeconds - tracking.elapsedSeconds;
+        // Clamp safely to [1s, 15s] so external cancellations also surface promptly.
+        return Math.min(15_000, Math.max(1_000, remainingSec * 1000 + 250));
+      };
+
+      const scheduleNext = (tracking: typeof initial) => {
+        if (closed || tracking.isTerminal) {
+          cleanup();
+          return;
+        }
+        timer = setTimeout(() => {
+          void (async () => {
+            if (closed) return;
+            try {
+              const latest = await checkoutOrderService.trackOrder(userId, orderId);
+              if (closed) return;
+              if (latest.status !== lastStatus || latest.isTerminal) {
+                lastStatus = latest.status;
+                emitStatus(latest);
+              }
+              scheduleNext(latest);
+            } catch {
+              cleanup();
+            }
+          })();
+        }, nextDelayMs(tracking));
+        timer.unref();
+      };
+
+      res.on("close", cleanup);
+      heartbeat = setInterval(() => {
+        if (!closed && !res.writableEnded) {
+          res.write(": heartbeat\n\n");
+        }
+      }, 15_000);
+      heartbeat.unref();
+
+      emitStatus(initial);
+      scheduleNext(initial);
+    })().catch(next);
+  });
+
   router.post("/api/orders/:orderId/cancel", requireAuth, (req, res, next) => {
     void (async () => {
       if (!req.auth) throw new HttpError(401, "UNAUTHENTICATED", "Authentication required.");

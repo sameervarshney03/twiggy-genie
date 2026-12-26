@@ -10,3 +10,4 @@ export {
   orders,
   orderItems,
 } from "./commerce.js";
+export { conversations, conversationMessages } from "./conversations.js";

@@ -239,3 +239,24 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** MCP `tools/list` JSON Schemas totaled `8,605` bytes with duplicate `$ref` targets and verbose property descriptions repeated between `search_restaurants` and `get_menu`, causing Gemini HTTP `400` (`$ref` error) and excess input tokens.
 - **Decision:** Dereference internal `$ref` pointers (cycle-safe), strip `$schema`/`additionalProperties`/`$defs`/`definitions`/nested `description` keys, and supply concise descriptions **only** in the Gemini-facing adapter (`mcp-client.ts`). Keep complete strict Zod schemas and descriptions untouched at the external `/mcp` boundary.
 - **Consequences:** Reduced total tool schema payload from `8,605` → `4,338` bytes (`-49.6%`) with `bad: []` across all 7 tools while preserving full server-side validation.
+
+## ADR-035: DB-Backed Turn Lease Locks (No Open PG Transaction During LLM Calls)
+
+- **Status:** Accepted (Implemented in Phase 4B)
+- **Context:** Simultaneous user messages or double-clicks can race pending approvals and duplicate persisted messages, yet holding a PostgreSQL `FOR UPDATE` transaction open across a 10–25s Gemini stream starves connection pools.
+- **Decision:** Use an atomic `UPDATE conversations SET processing_lock_until = ..., processing_token = ... WHERE ... (processing_lock_until IS NULL OR processing_lock_until < now()) RETURNING id` lease alongside `UNIQUE (conversation_id, client_message_id)` idempotency. Commit messages and next FSM state in one short atomic transaction at turn end.
+- **Consequences:** Safe concurrency across tabs/instances with zero long-held DB connections during inference.
+
+## ADR-036: Deterministic Fast Paths for Unambiguous Actions (Still via MCP)
+
+- **Status:** Accepted (Implemented in Phase 4B)
+- **Context:** `gemini-3.6-flash` takes `~10–21s` per inference call; unambiguous approvals (`"haan confirm kar de"`), declines (`"nahi rehne de"`), cart checks, and last-order tracking need zero LLM reasoning.
+- **Decision:** Dispatch unambiguous fast paths deterministically while still executing `place_order`, `view_cart`, and `track_order` through the authenticated `/mcp` endpoint. Keep ambiguous, conditional, or edit messages strictly out of checkout fast paths.
+- **Consequences:** Sub-second checkout/tracking/decline responses with zero free-tier token spend and identical MCP safety enforcement.
+
+## ADR-037: Shared `streamText()` Orchestrator & Transition-Scheduled Order SSE
+
+- **Status:** Accepted (Implemented in Phase 4C)
+- **Context:** `apps/web` needs real incremental streaming text, ordered tool traces, and live order progress without duplicating orchestration logic or tight DB polling loops.
+- **Decision:** Power both `POST /api/agent/chat` and `POST /api/agent/chat/stream` with one `streamText()` orchestrator, emit structured `SseEventEnvelope` events with `15s` heartbeats, and schedule `GET /api/orders/:orderId/stream` wake-ups strictly around the next simulated transition timestamp (clamped `[1s, 15s]`, closed cleanly on terminal state or disconnect).
+- **Consequences:** Zero drift between JSON and SSE chat, honest `ttfeMs`/`ttftMs` measurements, and low DB load during live tracking.

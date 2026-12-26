@@ -164,3 +164,22 @@ Chronological log of actual completed work and executed verification commands. O
 - Live `pnpm agent:smoke` (real `gemini-3.6-flash`, `thinkingLevel: "minimal"`, real `/mcp`, isolated Neon testing branch): **PASSED (`exit 0`, `internalTokensRemaining: 0`)**:
   - Scenario A (`"Find spicy veg food under 300 in 30 minutes"`): `25,150ms` (`HTTP 200 completed`), `search_restaurants` `385ms`, 5 verified matches (`D2114` ₹272 19m, `D1815` ₹272 27m, `D2707` ₹92 25m, `D2421` ₹286 24m, `D0604` ₹272 30m), `input: 5,171`, `output: 403`, `reasoningTokens: 0`, `total: 5,574`. Model steps: `[9606ms, 14824ms]`.
   - Scenario B (`"something nice"`): `21,593ms` (`HTTP 200 clarification_needed`, `askedQuestion: true`), natural Hinglish question, `0` tool calls, `input: 2,174`, `output: 25`, `reasoningTokens: 0`, `total: 2,199`. Model step: `[20995ms]`.
+
+## 2026-12-26 (IST) — Phase 4B + Phase 4C: Persistent Multi-Turn Agent, Approval FSM, SSE Streaming & Live Order Tracking
+
+- Added shared frontend-ready schemas (`packages/shared/src/agent-schemas.ts`) and Drizzle tables (`packages/db/src/schema/conversations.ts`: `conversations`, `conversation_messages`, 15 tables total).
+- Generated & reviewed additive migration `packages/db/drizzle/0002_late_drax.sql`; applied to **isolated Neon testing branch only** (`2570ms`). Production DB untouched (manual command: `pnpm db:migrate`).
+- Implemented persistent `createDrizzleConversationRepository` (atomic DB-backed turn lease locks, `UNIQUE (conversation_id, client_message_id)` idempotency, pagination, order-preserving archive `last_order_id ON DELETE SET NULL`, server-only `pending_approval_json`), plus REST API (`POST/GET/DELETE /api/conversations*`, `GET /api/conversations/:id/messages`).
+- Upgraded `approval-gate.ts` with 5-state FSM (`IDLE`, `AWAITING_CLARIFICATION`, `AWAITING_ORDER_APPROVAL`, `AWAITING_ADDITIONAL_APPROVAL`, `ORDER_PLACED`), English/Hinglish affirmative/decline/conditional/edit/injection checks, and deterministic fast paths (`APPROVE_PENDING`, `DECLINE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, `CLARIFY_MISSING_ITEM`) still calling real `/mcp`.
+- Upgraded `agent-orchestrator.ts` to real Vercel AI SDK `streamText()` powering both `POST /api/agent/chat` and `POST /api/agent/chat/stream` (monotonic `seq`, `15s` heartbeats, disconnect abort/cleanup, `ttfeMs`/`ttftMs` tracking, human-readable traces).
+- Added live transition-scheduled order tracking SSE (`GET /api/orders/:orderId/stream`), `pnpm agent:stream-smoke`, and complete `docs/FRONTEND_CONTRACT.md`.
+- Bugs caught & fixed during verification:
+  1. `streamText().fullStream` yields `{ type: "error", error }` chunks instead of throwing on mid-stream step-2 `429` errors — now rethrown into our recovery handler (`recovered_after_model_error`).
+  2. Wrapped `PromiseLike` `totalUsage`/`steps` in `Promise.resolve(...)` before `.catch()`.
+  3. Fixed `prefer-const` on `activeConvId` caught by ESLint.
+  4. Restored dropped Vitest/supertest imports in `agent-flow.integration.test.ts`.
+  5. Tightened `stream-smoke.ts` success check to require `text_delta && !error`.
+- Controlled live `pnpm agent:stream-smoke` (1 prompt, Hinglish `"300 ke andar kuch spicy veg dikhao"`, `gemini-3.6-flash`, `thinkingLevel: "minimal"`):
+  - **`ttfeMs: 542ms`** (`conversation_started`, `message_started`, `agent_status` streamed immediately).
+  - Step 1 succeeded: real `search_restaurants` MCP tool executed and `recommendations` streamed!
+  - Step 2 hit the `60s` total timeout before emitting `text_delta` (`ttftMs: null`, `totalMs: 61700`, `internalTokensRemaining: 0`). Recorded honestly without retrying to conserve free-tier quota.

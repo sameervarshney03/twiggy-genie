@@ -26,7 +26,7 @@ import { createCheckoutOrderService } from "../commerce/checkout-order-service.j
 import { parseRuntimeEnv } from "../config/env.js";
 import { assertIsolatedTestDatabaseUrl } from "../integration/test-db-guard.js";
 import { createAgentOrchestrator } from "./agent-orchestrator.js";
-import { createInMemoryConversationStore } from "./conversation-store.js";
+import { createDrizzleConversationRepository } from "./conversation-store.js";
 import { createInternalMcpAuthService } from "./internal-mcp-auth.js";
 import { createGeminiLanguageModel } from "./provider.js";
 
@@ -88,7 +88,7 @@ async function main(): Promise<void> {
     deliverySpeedKmph: env.DELIVERY_SPEED_KMPH,
     confirmationTtlSeconds: env.CONFIRMATION_TTL_SECONDS,
   });
-  const conversationStore = createInMemoryConversationStore();
+  const conversationRepo = createDrizzleConversationRepository(dbHandle.db);
 
   let dynamicMcpUrl = env.MCP_SERVER_URL;
 
@@ -102,7 +102,7 @@ async function main(): Promise<void> {
     mcpUrl: "http://127.0.0.1:0/mcp",
     internalMcpAuth,
     profileService,
-    conversationStore,
+    conversationRepo,
     config: {
       maxSteps: env.AGENT_MAX_STEPS,
       maxToolCalls: env.AGENT_MAX_TOOL_CALLS,
@@ -148,7 +148,7 @@ async function main(): Promise<void> {
     mcpUrl: dynamicMcpUrl,
     internalMcpAuth,
     profileService,
-    conversationStore,
+    conversationRepo,
     config: {
       maxSteps: env.AGENT_MAX_STEPS,
       maxToolCalls: env.AGENT_MAX_TOOL_CALLS,

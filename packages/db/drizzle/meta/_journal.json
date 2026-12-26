@@ -15,6 +15,13 @@
       "when": 1798185587999,
       "tag": "0001_low_electro",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798261376738,
+      "tag": "0002_late_drax",
+      "breakpoints": true
     }
   ]
 }

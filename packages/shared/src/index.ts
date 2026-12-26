@@ -164,3 +164,23 @@ export {
   type HealthResponse,
   type ApiErrorResponse,
 } from "./schemas.js";
+
+export {
+  APPROVAL_STATES,
+  SSE_EVENT_TYPES,
+  approvalStateSchema,
+  conversationIdParamSchema,
+  conversationMessageDtoSchema,
+  conversationSummarySchema,
+  createConversationInputSchema,
+  orderStreamEventSchema,
+  paginationQuerySchema,
+  sseEventEnvelopeSchema,
+  type ApprovalState,
+  type ConversationMessageDto,
+  type ConversationSummaryDto,
+  type CreateConversationInput,
+  type OrderStreamEvent,
+  type SseEventEnvelope,
+  type SseEventType,
+} from "./agent-schemas.js";

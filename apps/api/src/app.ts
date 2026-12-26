@@ -4,6 +4,8 @@ import express, { type Express, type RequestHandler } from "express";
 import helmet from "helmet";
 import { type AgentOrchestrator } from "./agent/agent-orchestrator.js";
 import { createAgentRouter } from "./agent/agent-router.js";
+import { createConversationRouter } from "./agent/conversation-router.js";
+import { type ConversationRepository } from "./agent/conversation-store.js";
 import { type InternalMcpAuthService } from "./agent/internal-mcp-auth.js";
 import { createRequireAuth, type SessionLookupFn } from "./auth/auth-middleware.js";
 import { type EvalTokenService } from "./auth/eval-token-service.js";
@@ -36,6 +38,7 @@ export interface CreateAppOptions {
   cartService?: CartService;
   checkoutOrderService?: CheckoutOrderService;
   agentOrchestrator?: AgentOrchestrator;
+  conversationRepo?: ConversationRepository;
   mcpAllowedOrigins?: readonly string[];
 }
 
@@ -55,6 +58,7 @@ export function createApp(options: CreateAppOptions): Express {
     cartService,
     checkoutOrderService,
     agentOrchestrator,
+    conversationRepo,
     mcpAllowedOrigins,
   } = options;
   const isTest = env.NODE_ENV === "test";
@@ -150,6 +154,9 @@ export function createApp(options: CreateAppOptions): Express {
     }
     if (cartService && checkoutOrderService) {
       app.use(createOrderCartRouter({ cartService, checkoutOrderService, requireAuth }));
+    }
+    if (conversationRepo) {
+      app.use(createConversationRouter({ conversationRepo, requireAuth }));
     }
     if (agentOrchestrator) {
       const agentRateLimiter = createIpRateLimiter({

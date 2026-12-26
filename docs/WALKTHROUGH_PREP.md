@@ -383,3 +383,13 @@ The orchestrator tracks `mutatedThisTurn`, preserves the real committed commerce
 - **Optimization:** Setting `GEMINI_THINKING_LEVEL=minimal` with `includeThoughts: false` dropped live `reasoningTokens` to **`0`**, cutting Scenario A from `60.9s TIMEOUT` to **`25.15s completed`** and Scenario B from `PROVIDER_ERROR` to **`21.59s clarification_needed`**.
 - **Where time actually goes (verified by monotonic `performance.now()` timings):** Database/profile (`~80ms`), MCP connect (`14–37ms`), `tools/list` (`166–240ms`), `view_cart` (`~340ms`), `search_restaurants` (`385ms`), cleanup (`0–1ms`), **Gemini inference (`9.6s + 14.8s` on Scenario A; `21.0s` on Scenario B — ~97% of total latency)**.
 - **Schema dereferencing lesson:** `zod-to-json-schema` emits internal `$ref` pointers; stripping `$defs` before dereferencing caused Gemini HTTP `400`. Dereferencing cycle-safely + compacting nested descriptions cut tool schema bytes from `8,605` → `4,338` (`-49.6%`) while keeping complete strict schemas at the external `/mcp` boundary.
+
+---
+
+## Phase 4B + 4C Persistence, Streaming & Tracking Concepts
+
+- **Why DB-backed turn lease locks instead of long transactions?** Holding a Postgres transaction open during a 10–25s Gemini call exhausts Neon connection pools. An atomic `processing_lock_until` + `processing_token` lease serializes concurrent messages safely without holding locks open across network inference.
+- **Why keep `pending_approval_json` server-only?** Returning raw `confirmation_id` UUIDs in conversation history APIs or SSE streams exposes checkout capabilities to XSS/prompt-injection scraping. The client only sees a public summary (`round`, `totalInr`, `expiresAt`, `reasons`, `requiredNextAction`).
+- **Why deterministic fast paths?** Unambiguous `"haan confirm kar de"`, `"nahi rehne de"`, `"mera cart dikhao"`, and `"order kaha tak pahucha?"` execute directly through `/mcp` in `<1s` with `0` Gemini tokens, while conditional edits (`"Yes but make it two"`) are blocked from checkout and routed safely.
+- **How `streamText()` error handling differs from `generateText()`:** In Vercel AI SDK v7, `fullStream` yields `{ type: "error", error }` chunks instead of throwing mid-stream. Explicitly rethrowing those chunks ensures our post-mutation recovery handler (`recovered_after_model_error`) triggers reliably even on step-2 rate limits.
+- **Why transition-scheduled order SSE?** Calculating the next delay from persisted `created_at` against `15s/30s/60s/90s` avoids tight unbounded DB polling and closes cleanly on `DELIVERED`, `CANCELLED`, or client disconnect.

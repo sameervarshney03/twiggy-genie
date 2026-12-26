@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 4A.1 — Gemini Agent Reliability, Latency Optimization & Verified Real E2E Smoke
-- **Next Phase:** Phase 4B/4C — Multi-turn Conversation Polish, SSE Streaming Traces & Genie Web UI
+- **Current Phase Completed:** Phase 4B + Phase 4C — Persistent Multi-Turn Agent, Approval FSM, SSE Streaming & Live Order Tracking
+- **Next Phase:** Phase 5 — Genie Web UI (`apps/web`), Playwright E2E & 40-Intent Evaluations
 
 ## Mandatory Requirements (M1–M6)
 
@@ -88,9 +88,19 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
     - Scenario B (`"something nice"`): `3,072ms PROVIDER_ERROR` → **`21,593ms` `HTTP 200 clarification_needed`**, 1 Hinglish clarifying question, `0` tool calls.
   - Root cause confirmed by monotonic timings: `~97%` of end-to-end latency is Gemini API inference (`9.6s + 14.8s` on Scenario A; `21.0s` on Scenario B), vs `<0.7s` total for DB/auth/MCP/tool execution.
 
+- **Phase 4B + 4C (Implemented — persistent conversations, approval FSM, SSE streaming & live order tracking):**
+  - Additive Drizzle migration `packages/db/drizzle/0002_late_drax.sql` (`conversations`, `conversation_messages`, 15 tables total) applied to **isolated Neon testing branch only** (production DB migration pending manual `pnpm db:migrate`).
+  - Shared frontend-ready schemas exported from `packages/shared/src/agent-schemas.ts` (`APPROVAL_STATES`, `SSE_EVENT_TYPES`, `SseEventEnvelope`, `OrderStreamEvent`, `ConversationSummaryDto`, `ConversationMessageDto`).
+  - Persistent `createDrizzleConversationRepository` with DB-backed turn lease locks (`processing_lock_until` + `processing_token`, zero open PG tx during Gemini calls), `clientMessageId` idempotency, strict per-user ownership, pagination, and order-preserving archiving (`last_order_id ON DELETE SET NULL`).
+  - Conversation REST API (`POST/GET/DELETE /api/conversations*`, `GET /api/conversations/:id/messages`).
+  - 5-state approval FSM (`IDLE`, `AWAITING_CLARIFICATION`, `AWAITING_ORDER_APPROVAL`, `AWAITING_ADDITIONAL_APPROVAL`, `ORDER_PLACED`), Hinglish/English approval/decline/edit/injection gates, and deterministic fast paths (`APPROVE_PENDING`, `DECLINE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, `CLARIFY_MISSING_ITEM`) still executing commerce calls through MCP.
+  - Real Vercel AI SDK `streamText()` SSE endpoint (`POST /api/agent/chat/stream`) with monotonic `seq`, `15s` heartbeats, disconnect abort/cleanup, `ttfeMs`/`ttftMs` tracking, and mid-stream `{ type: "error" }` propagation fix.
+  - Live authenticated order tracking SSE (`GET /api/orders/:orderId/stream`) scheduled around exact transition timestamps (`15s/30s/60s/90s`), closing on `DELIVERED`/`CANCELLED`/disconnect.
+  - Complete frontend handoff contract: `docs/FRONTEND_CONTRACT.md`.
+
 ### Pending
 
-- **Phase 4B/4C:** Durable conversation persistence if needed, advanced multi-turn UX, SSE streaming + tool traces, auth & Genie chat UI (`apps/web`).
+- **Phase 5:** Genie web UI (`apps/web`), Playwright E2E, full 40-intent evaluation harness.
 - **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.
 - **Phase 6:** Polish, bonus targets, deployment.
 
@@ -105,4 +115,4 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Begin at **Phase 4B/4C** without re-scaffolding earlier phases.
+3. Run `pnpm db:migrate` manually when ready to add `conversations` + `conversation_messages` (`0002_late_drax.sql`) to the primary DB, then begin **Phase 5** (`apps/web` UI + evals).

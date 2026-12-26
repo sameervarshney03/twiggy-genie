@@ -19,6 +19,7 @@ export const agentChatRequestSchema = z
       .min(1, "Message cannot be empty.")
       .max(1000, "Message must be at most 1000 characters."),
     conversationId: z.string().uuid("conversationId must be a valid UUID.").optional(),
+    clientMessageId: z.string().trim().min(1).max(120).optional(),
   })
   .strict();
 export type AgentChatRequest = z.infer<typeof agentChatRequestSchema>;
@@ -97,6 +98,8 @@ export const agentTimingsSchema = z.object({
   ),
   cleanupMs: z.number().nonnegative(),
   totalMs: z.number().nonnegative(),
+  ttfeMs: z.number().nonnegative().optional(),
+  ttftMs: z.number().nonnegative().nullable().optional(),
 });
 export type AgentTimings = z.infer<typeof agentTimingsSchema>;
 
@@ -122,6 +125,16 @@ export const agentChatResponseSchema = z.object({
   trace: z.array(agentToolTraceItemSchema),
   cart: z.record(z.unknown()).nullable(),
   pendingApproval: pendingApprovalSummarySchema.nullable(),
+  approvalState: z
+    .enum([
+      "IDLE",
+      "AWAITING_CLARIFICATION",
+      "AWAITING_ORDER_APPROVAL",
+      "AWAITING_ADDITIONAL_APPROVAL",
+      "ORDER_PLACED",
+    ])
+    .optional(),
+  lastOrderId: z.string().uuid().nullable().optional(),
   usage: agentUsageSchema,
   latencyMs: z.number().int().nonnegative(),
   timings: agentTimingsSchema.optional(),

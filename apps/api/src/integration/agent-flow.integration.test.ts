@@ -13,11 +13,11 @@ import {
   user,
   type DbClientHandle,
 } from "@twiggy/db";
-import { MockLanguageModelV4 } from "ai/test";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import type { Express } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { createAgentOrchestrator } from "../agent/agent-orchestrator.js";
 import { createInMemoryConversationStore } from "../agent/conversation-store.js";
 import { createInternalMcpAuthService } from "../agent/internal-mcp-auth.js";
@@ -185,56 +185,57 @@ runSuite("live Agent -> real /mcp -> isolated Neon integration (mock LLM)", () =
 
     let step = 0;
     const model = new MockLanguageModelV4({
-      doGenerate: async () => {
+      doStream: async () => {
         step += 1;
         if (step === 1) {
           return {
-            content: [
+            stream: convertArrayToReadableStream([
               {
                 type: "tool-call",
                 toolCallId: "s1",
                 toolName: "add_to_cart",
                 input: JSON.stringify({ dish_id: "D2114", quantity: 1 }),
               },
-            ],
-            finishReason: { unified: "tool-calls", raw: "TOOL_CALLS" },
-            usage: makeUsage(),
-            warnings: [],
+              {
+                type: "finish",
+                finishReason: { unified: "tool-calls", raw: "TOOL_CALLS" },
+                usage: makeUsage(),
+              },
+            ]),
           };
         }
         if (step === 2) {
           return {
-            content: [
-              { type: "tool-call", toolCallId: "p1", toolName: "preview_order", input: "{}" },
-            ],
-            finishReason: { unified: "tool-calls", raw: "TOOL_CALLS" },
-            usage: makeUsage(),
-            warnings: [],
-          };
-        }
-        if (step === 3) {
-          return {
-            content: [{ type: "text", text: "Preview ready — please reply confirm to place." }],
-            finishReason: { unified: "stop", raw: "STOP" },
-            usage: makeUsage(),
-            warnings: [],
-          };
-        }
-        if (step === 4) {
-          return {
-            content: [
-              { type: "tool-call", toolCallId: "po1", toolName: "place_order", input: "{}" },
-            ],
-            finishReason: { unified: "tool-calls", raw: "TOOL_CALLS" },
-            usage: makeUsage(),
-            warnings: [],
+            stream: convertArrayToReadableStream([
+              {
+                type: "tool-call",
+                toolCallId: "p1",
+                toolName: "preview_order",
+                input: "{}",
+              },
+              {
+                type: "finish",
+                finishReason: { unified: "tool-calls", raw: "TOOL_CALLS" },
+                usage: makeUsage(),
+              },
+            ]),
           };
         }
         return {
-          content: [{ type: "text", text: "Your order has been placed!" }],
-          finishReason: { unified: "stop", raw: "STOP" },
-          usage: makeUsage(),
-          warnings: [],
+          stream: convertArrayToReadableStream([
+            { type: "text-start", id: "txt1" },
+            {
+              type: "text-delta",
+              id: "txt1",
+              delta: "Preview ready — please reply confirm to place.",
+            },
+            { type: "text-end", id: "txt1" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: "STOP" },
+              usage: makeUsage(),
+            },
+          ]),
         };
       },
     });
@@ -245,7 +246,7 @@ runSuite("live Agent -> real /mcp -> isolated Neon integration (mock LLM)", () =
       mcpUrl,
       internalMcpAuth,
       profileService,
-      conversationStore,
+      conversationRepo: conversationStore,
     });
 
     // Turn 1: add D2114 + preview via real /mcp
@@ -259,7 +260,7 @@ runSuite("live Agent -> real /mcp -> isolated Neon integration (mock LLM)", () =
       0,
     );
 
-    // Turn 2: explicit approval places order via real /mcp
+    // Turn 2: explicit approval places order via real /mcp (deterministic fast path)
     const t2 = await orch.chat({
       userId,
       conversationId: t1.conversationId,

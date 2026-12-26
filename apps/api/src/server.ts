@@ -2,7 +2,7 @@ import http from "node:http";
 import { createDbClient, loadRootEnv, sanitizeDbError } from "@twiggy/db";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { createAgentOrchestrator } from "./agent/agent-orchestrator.js";
-import { createInMemoryConversationStore } from "./agent/conversation-store.js";
+import { createDrizzleConversationRepository } from "./agent/conversation-store.js";
 import { createInternalMcpAuthService } from "./agent/internal-mcp-auth.js";
 import { createGeminiLanguageModel } from "./agent/provider.js";
 import { createApp } from "./app.js";
@@ -64,7 +64,7 @@ const checkoutOrderService = createCheckoutOrderService({
   },
 });
 
-const conversationStore = createInMemoryConversationStore();
+const conversationRepo = createDrizzleConversationRepository(dbHandle.db);
 
 const agentOrchestrator = createAgentOrchestrator({
   getModel: () =>
@@ -77,7 +77,7 @@ const agentOrchestrator = createAgentOrchestrator({
   mcpUrl: env.MCP_SERVER_URL,
   internalMcpAuth,
   profileService,
-  conversationStore,
+  conversationRepo,
   config: {
     maxSteps: env.AGENT_MAX_STEPS,
     maxToolCalls: env.AGENT_MAX_TOOL_CALLS,
@@ -104,6 +104,7 @@ const app = createApp({
   catalogueService,
   cartService,
   checkoutOrderService,
+  conversationRepo,
   agentOrchestrator,
 });
 

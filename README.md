@@ -2,19 +2,22 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 4A (Gemini Agent Foundation & Authenticated MCP Client Implemented)
+## Current Status — Phase 4B + 4C (Persistent Multi-Turn, Approval FSM, SSE Streaming & Live Tracking)
 
 Implemented and verified so far:
 
 - pnpm monorepo workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`)
-- Shared domain constants, allergen normalization, catalogue schemas, guardrails, ETA, and Zod contracts (`packages/shared`)
-- Neon PostgreSQL 18.7 data layer with Drizzle ORM, 13 tables, reviewed SQL migrations (`0000` & `0001`), pooled/direct clients, idempotent transactional seeder, and full SHA-256 catalogue verifier (`packages/db`)
-- Express 4 API (`apps/api`) with Better Auth 1.7.32 sessions, `POST /api/eval/token`, `GET/PATCH /api/profile`, Commerce Catalogue API, Cart/Confirmation/Checkout/Order Lifecycle API
-- Authenticated remote **MCP server at `/mcp`** using `@modelcontextprotocol/sdk@1.32.3` (stateless Streamable HTTP, bearer-only auth, exact 8 mandated tools)
-- **Gemini AI Agent foundation (`POST /api/agent/chat`)** using Vercel AI SDK (`ai@7.1.20` + `@ai-sdk/google@4.0.149`) with `GEMINI_THINKING_LEVEL=minimal`, connecting to real `POST /mcp` via official SDK `StreamableHTTPClientTransport` using short-lived (`timeoutMs + 15s`), SHA-256 hashed, user-bound internal MCP credentials (zero synthetic eval users, revoked in `finally`), strict approval/cancel/clear intent gates, monotonic timings, safe error diagnostics, and verified live `pnpm agent:smoke` — see [PROMPTS.md](./PROMPTS.md)
-- Minimal Next.js 15 App Router + Tailwind CSS v4 development placeholder (`apps/web`)
+- Shared domain constants, allergen normalization, guardrails, ETA, commerce/order/agent/SSE schemas (`packages/shared`)
+- Neon PostgreSQL 18.7 data layer with Drizzle ORM, **15 tables** across 3 migrations (`0000`, `0001` on primary & testing DBs; `0002_late_drax.sql` applied on **isolated testing branch only** — see manual prod command below)
+- Express 4 API (`apps/api`) with Better Auth 1.7.32 sessions, `POST /api/eval/token`, `GET/PATCH /api/profile`, Commerce Catalogue API, Cart/Confirmation/Checkout/Order Lifecycle API, and **`GET /api/orders/:orderId/stream`** live SSE tracking
+- Authenticated remote **MCP server at `/mcp`** (`@modelcontextprotocol/sdk@1.32.3`, stateless Streamable HTTP, bearer-only auth, exact 8 tools)
+- **Persistent Multi-Turn Gemini Agent (`POST /api/agent/chat` + `POST /api/agent/chat/stream`)** using `ai@7.1.20` + `@ai-sdk/google@4.0.149` (`gemini-3.6-flash`, `GEMINI_THINKING_LEVEL=minimal`), DB-backed turn lease locks, `clientMessageId` idempotency, 5-state approval FSM, English + Hinglish deterministic fast paths, real `streamText()` SSE deltas, and short-lived internal MCP credentials (`timeoutMs + 15s`, revoked in `finally`)
+- Conversation REST API (`/api/conversations*`) with strict ownership checks, pagination, and order-safe archiving
+- Full frontend handoff spec: [docs/FRONTEND_CONTRACT.md](./docs/FRONTEND_CONTRACT.md)
+- Minimal Next.js 15 App Router + Tailwind CSS v4 placeholder (`apps/web`)
 
-> **Not yet implemented:** Final chat/auth frontend UI (Phase 4B/4C), SSE streaming (Phase 4C), voice features, full 40-intent evaluation harness (Phase 5), Playwright E2E, and deployment.
+> **Pending manual production migration (when ready):** `pnpm db:migrate` (applies additive `0002_late_drax.sql` adding `conversations` and `conversation_messages`).
+> **Not yet implemented:** Final frontend UI (`apps/web`), voice features, full 40-intent eval harness (Phase 5), Playwright E2E, and deployment.
 
 ## Prerequisites
 
@@ -51,27 +54,28 @@ _(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require 
 
 ## Developer Scripts
 
-| Command                 | Description                                                          |
-| ----------------------- | -------------------------------------------------------------------- |
-| `pnpm dev`              | Build shared/db packages, then start web (`:3000`) and api (`:4000`) |
-| `pnpm dev:web`          | Build `@twiggy/shared`, then start Next.js dev server on `:3000`     |
-| `pnpm dev:api`          | Build internal packages, then start Express dev server on `:4000`    |
-| `pnpm build`            | Build all workspace packages in topological order                    |
-| `pnpm lint`             | Run ESLint across the workspace                                      |
-| `pnpm typecheck`        | Build internal packages, then typecheck all workspace packages       |
-| `pnpm test`             | Run offline Vitest unit and HTTP tests                               |
-| `pnpm test:integration` | Run live DB + MCP SDK tests (requires isolated `TEST_DATABASE_URL`)  |
-| `pnpm mcp:smoke`        | Run end-to-end MCP smoke script against isolated `TEST_DATABASE_URL` |
-| `pnpm agent:check`      | Minimal live Gemini generation + function-calling check              |
-| `pnpm agent:smoke`      | Controlled 2-prompt live Gemini + real `/mcp` smoke (isolated DB)    |
-| `pnpm format`           | Format files with Prettier                                           |
-| `pnpm format:check`     | Verify Prettier formatting                                           |
-| `pnpm db:check`         | Read-only connectivity & preflight schema check                      |
-| `pnpm db:generate`      | Generate reviewed SQL migration files via Drizzle Kit                |
-| `pnpm db:migrate`       | Apply SQL migrations via `DIRECT_URL`                                |
-| `pnpm db:seed`          | Validate & transactionally upsert `data/raw/*.json` (idempotent)     |
-| `pnpm db:verify`        | Full SHA-256 normalized comparison of Neon DB vs `data/raw/*.json`   |
-| `pnpm db:studio`        | Open Drizzle Studio locally                                          |
+| Command                   | Description                                                          |
+| ------------------------- | -------------------------------------------------------------------- |
+| `pnpm dev`                | Build shared/db packages, then start web (`:3000`) and api (`:4000`) |
+| `pnpm dev:web`            | Build `@twiggy/shared`, then start Next.js dev server on `:3000`     |
+| `pnpm dev:api`            | Build internal packages, then start Express dev server on `:4000`    |
+| `pnpm build`              | Build all workspace packages in topological order                    |
+| `pnpm lint`               | Run ESLint across the workspace                                      |
+| `pnpm typecheck`          | Build internal packages, then typecheck all workspace packages       |
+| `pnpm test`               | Run offline Vitest unit and HTTP tests                               |
+| `pnpm test:integration`   | Run live DB + MCP SDK tests (requires isolated `TEST_DATABASE_URL`)  |
+| `pnpm mcp:smoke`          | Run end-to-end MCP smoke script against isolated `TEST_DATABASE_URL` |
+| `pnpm agent:check`        | Minimal live Gemini generation + function-calling check              |
+| `pnpm agent:smoke`        | Controlled 2-prompt live Gemini + real `/mcp` smoke (isolated DB)    |
+| `pnpm agent:stream-smoke` | Controlled 1-prompt live Gemini SSE stream smoke (TTFE/TTFT)         |
+| `pnpm format`             | Format files with Prettier                                           |
+| `pnpm format:check`       | Verify Prettier formatting                                           |
+| `pnpm db:check`           | Read-only connectivity & preflight schema check                      |
+| `pnpm db:generate`        | Generate reviewed SQL migration files via Drizzle Kit                |
+| `pnpm db:migrate`         | Apply SQL migrations via `DIRECT_URL`                                |
+| `pnpm db:seed`            | Validate & transactionally upsert `data/raw/*.json` (idempotent)     |
+| `pnpm db:verify`          | Full SHA-256 normalized comparison of Neon DB vs `data/raw/*.json`   |
+| `pnpm db:studio`          | Open Drizzle Studio locally                                          |
 
 ## Repository Structure
 
@@ -163,7 +167,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 2C — Cart mutations, two-round confirmations, checkout & order lifecycle simulator
 - [x] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [x] Phase 4A — Gemini agent foundation, authenticated MCP client, controlled tool loop & approval gate (`POST /api/agent/chat`)
-- [ ] Phase 4B/4C — Multi-turn polish, SSE streaming traces & Genie web UI
+- [x] Phase 4B + 4C — Persistent conversations, approval FSM, Hinglish fast paths, SSE chat streaming (`POST /api/agent/chat/stream`), live order tracking SSE (`GET /api/orders/:orderId/stream`), & `docs/FRONTEND_CONTRACT.md`
+- [ ] Phase 5 — Genie web UI (`apps/web`), Playwright E2E & reproducible 40-intent evaluations
 - [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E
 - [ ] Phase 6 — Polish, bonus targets, deployment
 
