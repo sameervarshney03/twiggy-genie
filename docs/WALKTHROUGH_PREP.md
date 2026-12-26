@@ -393,3 +393,35 @@ The orchestrator tracks `mutatedThisTurn`, preserves the real committed commerce
 - **Why deterministic fast paths?** Unambiguous `"haan confirm kar de"`, `"nahi rehne de"`, `"mera cart dikhao"`, and `"order kaha tak pahucha?"` execute directly through `/mcp` in `<1s` with `0` Gemini tokens, while conditional edits (`"Yes but make it two"`) are blocked from checkout and routed safely.
 - **How `streamText()` error handling differs from `generateText()`:** In Vercel AI SDK v7, `fullStream` yields `{ type: "error", error }` chunks instead of throwing mid-stream. Explicitly rethrowing those chunks ensures our post-mutation recovery handler (`recovered_after_model_error`) triggers reliably even on step-2 rate limits.
 - **Why transition-scheduled order SSE?** Calculating the next delay from persisted `created_at` against `15s/30s/60s/90s` avoids tight unbounded DB polling and closes cleanly on `DELIVERED`, `CANCELLED`, or client disconnect.
+
+---
+
+## Recommendation Quality, Continuation Fast Path & Deployment Readiness
+
+### 1. Why did `"i want something spicy which is good for health"` return only `D1416`?
+
+Two truncation points stacked:
+
+1. `extractRecommendations()` in `agent-orchestrator.ts` previously extracted only `dishes[0]` per restaurant from `search_restaurants`.
+2. `SAMPLE_DISHES_PER_RESTAURANT = 3` in `catalogue-service.ts` sliced off the 4th matching dish on `R057 Tadka Co 57` (`D1419 Paneer Tikka Salad (Special)`, ₹270, prep 12m — the cheapest and fastest match).
+
+### 2. How do you retrieve all eligible dishes without adding MCP tools or a second Gemini call?
+
+When `search_restaurants` returns `1–2` restaurants whose `matchingDishCount > sampleMatchingDishes.length`, `enrichSearchRecommendations()` deterministically invokes the **existing `get_menu` MCP tool** with the active search filters. Tracking `modelToolsCalledThisTurn` separately from deterministic enrichment calls keeps Result-First single-step stopping active (still `1` Gemini generation).
+
+### 3. How do you avoid duplicate-looking recommendations and dishonest superlatives?
+
+- `diversifyRecommendations()` runs two passes: Pass 1 selects unique `(restaurantId, baseDishFamily)` pairs (surfacing `D1416 Sprouts Chaat` and `D1419 Paneer Tikka Salad` first); Pass 2 fills remaining slots with variants (`D1401`, `D1415`).
+- `buildGroundedSearchFallback()` never uses superlatives for a single item, distinguishes dish count from restaurant count, and strictly qualifies multi-item claims (`"Among these options, the fastest is..."`).
+
+### 4. How does the 0-LLM generic continuation fast path work?
+
+Unambiguous follow-ups (`"show me food"`, `"haan dikhao"`, `"show options"`, `"show them"`, `"aur dikhao"`, `"show more"`) bypass Gemini whenever `conversations.active_context_json` holds valid `activeSearchPreferences` and no approval is pending. The orchestrator calls real `/mcp` `search_restaurants` + `get_menu` directly (`modelStepCount: 0`, `totalTokens: 0`, `responseSource: "deterministic_fast_path"`), cutting Turn 2 latency from **`44,698ms` to `1,878ms` (−95.8%)**. `seenDishIds` ensures `"show more"` advances pagination / prioritizes unseen items.
+
+### 5. Where does Turn 1 latency actually come from?
+
+Monotonic timings on live `repro-delhi.ts` showed `<800ms` total non-LLM overhead (`profileLoadMs: 74`, `conversationLoadMs: 162`, `mcpConnectMs: 75`, `mcpToolDiscoveryMs: 174`, `initialCartFetchMs: 313`, `providerPrepMs: 1`). More than `98%` of first-turn latency is `gemini-3.6-flash` free-tier inference (`40–60s+`).
+
+### 6. Why did a Turn 1 timeout route to `empty_model_recovery` instead of `provider_unavailable`?
+
+When `AbortSignal.timeout(60_000)` fires, Vercel AI SDK v7 `streamText().fullStream` emits `{ type: "abort" }` instead of throwing into `catch`. Our outcome-aware handler still returns a truthful `clarification_needed` reply (`timedOut: true`, `aborted: true`, zero `"Done!"` false success) and preserves `{ cuisine: "Healthy", minSpice: 3 }` so Turn 2 recovers in `1.88s`.
