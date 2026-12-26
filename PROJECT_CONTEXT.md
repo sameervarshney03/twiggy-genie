@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 3 — Authenticated Remote MCP Server (`/mcp`, stateless Streamable HTTP)
-- **Next Phase:** Phase 4 — Genie Web UI, Gemini Agent via Vercel AI SDK & SSE Tool Traces
+- **Current Phase Completed:** Phase 4A.1 — Gemini Agent Reliability, Latency Optimization & Verified Real E2E Smoke
+- **Next Phase:** Phase 4B/4C — Multi-turn Conversation Polish, SSE Streaming Traces & Genie Web UI
 
 ## Mandatory Requirements (M1–M6)
 
@@ -75,9 +75,22 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Exact 8 mandated tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) with strict `.strict()` input schemas, object output schemas, accurate annotations (`preview_order` is `readOnlyHint: false`), and structured `ADDITIONAL_CONFIRMATION_REQUIRED` challenge handling in `place_order` (`orderCreated: false`, replacement round-2 `confirmation_id` preserved, never auto-retried).
   - Full contract & setup docs: `docs/MCP_CONTRACT.md`, `docs/MCP_SETUP.md`.
 
+- **Phase 4A (Implemented — Gemini agent foundation & authenticated MCP client):**
+  - Installed `ai@7.1.20` and `@ai-sdk/google@4.0.149` in `@twiggy/api` (peer `zod: ^3.25.76 || ^4.1.8` — zero new peer warnings!).
+  - Implemented `apps/api/src/agent/`: `agent-schemas.ts`, `internal-mcp-auth.ts` (60s SHA-256 hashed internal tokens, zero synthetic eval users, revoked in `finally`), `approval-gate.ts`, `provider.ts` (`createGoogle`, safe 429/error scrubbing, non-double-counting usage tracker, `costStatus: "unavailable"`), `prompts.ts` (static prompt + minimal dynamic context), `conversation-store.ts` (bounded per-user in-memory store), `mcp-client.ts` (official SDK `Client` + `StreamableHTTPClientTransport`, exact 8-tool verification, Gemini schema sanitizer, compacting & `confirmation_id` stripping), `agent-orchestrator.ts` (`isStepCount(5)`, `maxToolCalls: 8`, sequential mutation mutex, duplicate guard, approval/cancel/clear intent gates, truthful post-mutation error recovery), `agent-router.ts` (`POST /api/agent/chat`), `check.ts` (`pnpm agent:check`), and `smoke.ts` (`pnpm agent:smoke`).
+  - **Phase 4A.1 (Verified live end-to-end with real `gemini-3.6-flash` + real `/mcp` + isolated Neon DB):**
+  - Added `GEMINI_THINKING_LEVEL=minimal` (`providerOptions.google.thinkingConfig = { thinkingLevel: "minimal", includeThoughts: false }`; no conflicting `thinkingBudget`).
+  - Reduced `reasoningTokens` to **`0`** across both live smoke scenarios (`input: 5,171 / output: 403` on search; `input: 2,174 / output: 25` on clarification).
+  - Optimized model-facing payload bytes offline: static prompt `2,339 → 1,490` (`-36.3%`), dynamic context `282 → 149` (`-47.2%`), bridged tool schemas `8,605 → 4,338` (`-49.6%`, `bad: []` on all 7 tools).
+  - Added monotonic `timings`, safe nested `errorDiagnostic` (9 categories including `INVALID_TOOL_SCHEMA`, `QUOTA_EXHAUSTED`, `PROVIDER_UNAVAILABLE`), AI SDK v7 `outputTokenDetails.reasoningTokens` extraction, and internal MCP token TTL safety margin (`timeoutMs + 15s = 75s`, revoked in `finally`).
+  - Live `pnpm agent:smoke` **PASSED** (`exit 0`, `internalTokensRemaining: 0`):
+    - Scenario A (`"Find spicy veg food under 300 in 30 minutes"`): `60,956ms TIMEOUT` → **`25,150ms` `HTTP 200 completed`**, real `search_restaurants` (`385ms`), 5 verified veg/peanut-free/₹<300/≤30m/spice≥3 dishes.
+    - Scenario B (`"something nice"`): `3,072ms PROVIDER_ERROR` → **`21,593ms` `HTTP 200 clarification_needed`**, 1 Hinglish clarifying question, `0` tool calls.
+  - Root cause confirmed by monotonic timings: `~97%` of end-to-end latency is Gemini API inference (`9.6s + 14.8s` on Scenario A; `21.0s` on Scenario B), vs `<0.7s` total for DB/auth/MCP/tool execution.
+
 ### Pending
 
-- **Phase 4:** Genie web UI, auth UI, Gemini agent via Vercel AI SDK connected to `/mcp`, SSE streaming + tool traces.
+- **Phase 4B/4C:** Durable conversation persistence if needed, advanced multi-turn UX, SSE streaming + tool traces, auth & Genie chat UI (`apps/web`).
 - **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.
 - **Phase 6:** Polish, bonus targets, deployment.
 
@@ -92,4 +105,4 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Begin at **Phase 4** without re-scaffolding earlier phases.
+3. Begin at **Phase 4B/4C** without re-scaffolding earlier phases.

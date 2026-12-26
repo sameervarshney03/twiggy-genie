@@ -19,6 +19,32 @@ const baseEnvSchema = z.object({
   ORDER_SIM_PREPARING_SECONDS: z.coerce.number().int().min(2).max(7200).default(30),
   ORDER_SIM_OUT_FOR_DELIVERY_SECONDS: z.coerce.number().int().min(3).max(10800).default(60),
   ORDER_SIM_DELIVERED_SECONDS: z.coerce.number().int().min(4).max(14400).default(90),
+  // Agent / Gemini configuration (optional so offline builds and tests need no API key)
+  GOOGLE_GENERATIVE_AI_API_KEY: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().min(1).optional(),
+  ),
+  GEMINI_MODEL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().min(1).default("gemini-2.5-flash"),
+  ),
+  GEMINI_THINKING_LEVEL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.enum(["minimal", "low", "medium", "high"]).default("minimal"),
+  ),
+  MCP_SERVER_URL: z
+    .string()
+    .url()
+    .refine(
+      (value) => value.startsWith("http://") || value.startsWith("https://"),
+      "MCP_SERVER_URL must use http:// or https:// scheme",
+    )
+    .default("http://localhost:4000/mcp"),
+  AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(5),
+  AGENT_MAX_TOOL_CALLS: z.coerce.number().int().min(1).max(20).default(8),
+  AGENT_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(64).max(4096).default(1024),
+  AGENT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(60000),
+  AGENT_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(5).max(600).default(30),
 });
 
 const runtimeEnvSchema = baseEnvSchema.extend({

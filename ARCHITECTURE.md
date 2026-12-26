@@ -267,13 +267,41 @@ stateDiagram-v2
 
 Full tool schemas and setup instructions: [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) and [docs/MCP_SETUP.md](./docs/MCP_SETUP.md).
 
-## Planned Agent Architecture (Phase 4)
+## AI Agent Architecture (Implemented, Phase 4A)
 
-- Uses **Gemini** via the **Vercel AI SDK** on the backend/server side.
-- Connects to `/mcp` using the **official MCP TypeScript SDK** (same 8 tools and auth boundary as external evaluators).
-- Frames restaurant descriptions explicitly as **untrusted data**.
-- Streams text responses and tool-call traces to `apps/web` over **Server-Sent Events (SSE)**.
-- Never holds direct DB credentials in the browser or bypasses `preview_order` → `place_order`.
+`POST /api/agent/chat` executes Gemini (`ai@7.1.20` + `@ai-sdk/google@4.0.149`) strictly server-side through the **same** remote `POST /mcp` endpoint used by external evaluators and Inspector.
+
+```mermaid
+sequenceDiagram
+  participant User as Browser / Eval Client
+  participant Chat as POST /api/agent/chat
+  participant Auth as InternalMcpAuth (60s SHA-256)
+  participant Orch as AgentOrchestrator (isStepCount=5, maxTools=8)
+  participant LLM as Gemini (GEMINI_MODEL)
+  participant MCP as POST /mcp (8 exact tools)
+  participant DB as Neon PostgreSQL
+
+  User->>Chat: { message, conversationId? } (Cookie or Eval Bearer)
+  Chat->>Auth: mintForUser(req.auth.userId)
+  Auth-->>Orch: Short-lived internal token (never exposed to browser/LLM)
+  Orch->>MCP: StreamableHTTPClientTransport connect + tools/list (exact 8)
+  Orch->>MCP: view_cart (live snapshot, check stale cartVersion)
+  Orch->>Orch: Approval gate decides if place_order is exposed
+  Orch->>LLM: Static system prompt + bounded dynamic context + sanitized schemas
+  LLM-->>Orch: Tool call(s) (search_restaurants, add_to_cart, preview_order, ...)
+  Orch->>MCP: Execute tool (sequential mutex for mutations, server injects confirmation_id)
+  MCP->>DB: Deterministic M5 guardrails + user-scoped SQL/TX
+  DB-->>MCP: Result or conflict error
+  MCP-->>Orch: Structured result (confirmation_id stripped from LLM view!)
+  Orch->>LLM: Compact tool result
+  LLM-->>Orch: Grounded concise reply (English / Hinglish)
+  Orch->>Auth: revoke() + close MCP transport (finally)
+  Orch-->>User: { conversationId, message, status, recommendations, trace, cart, pendingApproval, usage, latencyMs }
+```
+
+- **State & Ownership:** `conversation-store.ts` holds bounded in-memory history (`12` messages) and pending approval state bound to `(conversationId, userId, cartVersion, round, previewTurnNumber)` for Phase 4A single-instance monolith.
+- **Zero-Migration Web Auth Bridge:** Internal 60s tokens allow Better Auth web users to call `/mcp` without creating synthetic eval rows.
+- **Full Prompt Design:** See [PROMPTS.md](./PROMPTS.md).
 
 ## Deployment Topology (Planned)
 

@@ -119,3 +119,48 @@ Chronological log of actual completed work and executed verification commands. O
   - `pnpm test:integration` (isolated Neon branch): **4 test files passed, 16/16 live tests passed, 0 skipped** (`126.27s`), including all 7 MCP Scenarios A–G (`54469ms`) over real `StreamableHTTPClientTransport`.
   - `pnpm mcp:smoke` (isolated Neon branch): **passed** (`toolsCount: 8`, `searchMatches: 18`, `standardOrderStatus: "ORDER_CREATED"`, `standardCancelStatus: "CANCELLED"`, `highValueTotalInr: 2058`, `highValueRound1Status: "ADDITIONAL_CONFIRMATION_REQUIRED"`, `highValueRound1OrderCreated: false`, `highValueRound2Status: "ORDER_CREATED"`, `highValueRound2OrderCreated: true`).
   - Format, lint, build, `db:verify`, and `git status` recorded after final check.
+
+## 2026-12-25 (IST) — Phase 4A: Gemini AI Agent Foundation & Authenticated MCP Client
+
+- Installed `ai@7.1.20` and `@ai-sdk/google@4.0.149` in `@twiggy/api` (`peerDependencies: zod ^3.25.76 || ^4.1.8`, `node >= 22`; zero new peer warnings).
+- Implemented `apps/api/src/agent/`:
+  - `agent-schemas.ts` — strict Zod request/response schemas, `ToolTraceItem`, `AgentUsage`, `PendingApprovalSummary` (omits raw `confirmation_id`).
+  - `internal-mcp-auth.ts` — short-lived (60s) SHA-256 hashed internal MCP bearer tokens (`tgimcp_...`) for Better Auth web users and agent turns; revoked immediately in `finally` (zero synthetic eval users, zero DB token row bloat).
+  - `approval-gate.ts` — deterministic `isExplicitApprovalMessage`, `hasAutoConfirmBypassAttempt`, `hasCancelOrderIntent`, `hasClearCartIntent`.
+  - `provider.ts` — `createGoogle({ apiKey })`, secret-scrubbing error classifier (`RATE_LIMITED` + `Retry-After`, `AUTH_FAILED`, `TIMEOUT`, `MODEL_UNAVAILABLE`), non-double-counting `normalizeAgentUsage` (`costStatus: "unavailable"`).
+  - `prompts.ts` — static system prompt (English + Hinglish, untrusted data framing, approval & allergen rules) + compact dynamic context builder (documented in `PROMPTS.md`).
+  - `conversation-store.ts` — bounded per-user in-memory store (`MAX_HISTORY_MESSAGES = 12`) with strict ownership checks.
+  - `mcp-client.ts` — official SDK `Client` + `StreamableHTTPClientTransport`, exact 8-tool verification, cycle-safe `$ref`-dereferencing Gemini schema sanitizer, compacting & `confirmation_id` stripping.
+  - `agent-orchestrator.ts` — controlled `generateText` + `isStepCount(5)`, `maxToolCalls: 8`, `maxOutputTokens: 1024`, `timeoutMs: 60000`, `maxRetries: 0`, sequential mutation mutex, duplicate call memoization, server-injected `confirmation_id`, truthful post-mutation error recovery.
+  - `agent-router.ts` — authenticated `POST /api/agent/chat` with rate limit (`30/min`).
+  - `check.ts` (`pnpm agent:check`) and `smoke.ts` (`pnpm agent:smoke`, guarded by `assertIsolatedTestDatabaseUrl`).
+- Wired `internalMcpAuth` into `mcp-router.ts`, `agentOrchestrator` into `app.ts`/`server.ts`, updated `env.ts` & `.env.example`, and added `agent:check`/`agent:smoke` scripts to `package.json`.
+- Real bugs caught & fixed during verification:
+  1. `classifyProviderError()` regex missed `"401 invalid api key"` (order of words) — caught by `agent-unit.test.ts`, fixed.
+  2. `sanitizeSchemaForGemini()` stripped `$defs` without dereferencing JSON Pointer `$ref` (`properties.constraints.properties.maxPriceInr`) — caught by real Gemini HTTP 400 on `agent:smoke`, fixed with cycle-safe `$ref` resolution + regression unit test; verified `bad=[]` across all 7 exposed schemas after rebuild.
+  3. `gemini-3.6-flash` has default thinking enabled (`thoughtsTokenCount: 59` even on `"Reply with only: ok"`, taking `13.2s` single step / `44.4s` for 2-step `agent:check`) — increased default `AGENT_TIMEOUT_MS` to `60000` and `agent:check`/`agent:smoke` `maxOutputTokens` to `512`/`1024`.
+- Docs updated: `PROMPTS.md` (new), `README.md`, `PROJECT_CONTEXT.md`, `ARCHITECTURE.md`, `DECISIONS.md` (ADRs 030–032), `docs/WALKTHROUGH_PREP.md` (13 AI agent Q&As), `.env.example`, `BUILD_LOG.md`, `AI_USAGE.md`.
+- Verification results:
+  - `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`: all exited `0`.
+  - `pnpm test`: **10 test files passed, 108/108 offline tests passed** (before adding 1 `$ref` regression assertion; re-verified below).
+  - `pnpm test:integration` (isolated Neon branch): **5 test files passed, 17/17 live tests passed, 0 skipped** (`129.39s`), including `agent-flow.integration.test.ts` (real Better Auth web user -> internal MCP token -> real `/mcp` -> two-turn checkout -> DB order -> token revoked).
+  - `pnpm db:verify`: exited `0` (`120` restaurants, `3,000` dishes, `9` closed, `430` zero-spice, `0` mismatches).
+  - `pnpm mcp:smoke`: exited `0` (`smoke: "ok"`, `toolsCount: 8`, high-value round-1/round-2 verified).
+  - `GET /v1beta/models` (0 tokens): `HTTP 200` (`301ms`), `gemini-3.6-flash` present (`hasConfiguredModel: true`).
+  - `pnpm agent:check` (real `gemini-3.6-flash`): **PASSED** (`functionCallingVerified: true`, `latencyMs: 44360`, `inputTokens: 276`, `outputTokens: 140`, `reasoningTokens: null` [see note on AI SDK v7 field shape], `totalTokens: 416`, `costStatus: "unavailable"`).
+  - `pnpm agent:smoke` (real `gemini-3.6-flash`, 2 prompts): Attempt 1 caught real `$ref` HTTP 400 (`1.1s`); after fix, Attempt 2 cleared schema validation and timed out on Scenario 1 (`60956ms`) followed by `PROVIDER_ERROR` (`3072ms`) on Scenario 2 (`internalTokensRemaining: 0`). Stopped retrying to conserve free-tier quota; manual re-run command documented.
+
+## 2026-12-25 (IST) — Phase 4A.1: Gemini Agent Reliability, Latency Optimization & Live Verification
+
+- Verified `@ai-sdk/google@4.0.149` natively supports `providerOptions.google.thinkingConfig.thinkingLevel` (`"minimal" | "low" | "medium" | "high" | "xhigh"`) and `ai@7.1.20` aggregates reasoning tokens under `outputTokenDetails.reasoningTokens`.
+- Added `GEMINI_THINKING_LEVEL=minimal` across `env.ts`, `.env.example`, `provider.ts` (`buildGeminiProviderOptions` with `includeThoughts: false`, no conflicting `thinkingBudget`), `agent-orchestrator.ts`, `check.ts`, and `smoke.ts`.
+- Added monotonic `performance.now()` phase timings (`timings`: profile, conversation, mint, MCP connect, MCP `tools/list`, initial cart, per-step Gemini duration, per-tool duration, cleanup, total) and nested safe error diagnostics (`errorDiagnostic`: 9 categories incl. `INVALID_TOOL_SCHEMA`, `QUOTA_EXHAUSTED`, `PROVIDER_UNAVAILABLE`, `INVALID_API_KEY`, `PROVIDER_TIMEOUT`).
+- Fixed internal MCP token TTL race: `computeInternalTokenTtlMs(timeoutMs)` = `timeoutMs + 15_000` (`75s` default) while keeping immediate `revoke()` inside `finally`.
+- Optimized model-facing payload (external `/mcp` boundary schemas untouched):
+  - `staticSystemPromptBytes`: `2,339` → **`1,490`** (`-36.3%`)
+  - `dynamicContextBytes`: `282` → **`149`** (`-47.2%`)
+  - `totalToolSchemaBytes`: `8,605` → **`4,338`** (`-49.6%`, `bad: []` on all 7 tools)
+- Caught & fixed 2 test-verified issues: updated 429 test fixture to distinguish `RATE_LIMITED` vs `QUOTA_EXHAUSTED`, and included `responseBodySnippet` inside `classifyProviderError()` matching so nested HTTP 400 schema errors map to `INVALID_TOOL_SCHEMA`.
+- Live `pnpm agent:smoke` (real `gemini-3.6-flash`, `thinkingLevel: "minimal"`, real `/mcp`, isolated Neon testing branch): **PASSED (`exit 0`, `internalTokensRemaining: 0`)**:
+  - Scenario A (`"Find spicy veg food under 300 in 30 minutes"`): `25,150ms` (`HTTP 200 completed`), `search_restaurants` `385ms`, 5 verified matches (`D2114` ₹272 19m, `D1815` ₹272 27m, `D2707` ₹92 25m, `D2421` ₹286 24m, `D0604` ₹272 30m), `input: 5,171`, `output: 403`, `reasoningTokens: 0`, `total: 5,574`. Model steps: `[9606ms, 14824ms]`.
+  - Scenario B (`"something nice"`): `21,593ms` (`HTTP 200 clarification_needed`, `askedQuestion: true`), natural Hinglish question, `0` tool calls, `input: 2,174`, `output: 25`, `reasoningTokens: 0`, `total: 2,199`. Model step: `[20995ms]`.

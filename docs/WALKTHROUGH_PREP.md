@@ -315,6 +315,71 @@ Accepting a browser cookie when a bearer header is missing or malformed could au
 
 Unit tests with direct function calls never exercise HTTP routing, CORS/Origin checks, JSON-RPC framing, `tools/list` schema serialization, or transport cleanup. Connecting a real `Client` + `StreamableHTTPClientTransport` verifies true external MCP client compatibility.
 
-### 13. How will the Genie web app authenticate to the same MCP server? _(Planned Phase 4)_
+### 13. How will the Genie web app authenticate to the same MCP server? _(Implemented Phase 4A)_
 
-The backend agent orchestration layer will resolve or mint a short-lived, user-bound internal bearer credential linked to the authenticated Better Auth user ID (never substituting synthetic eval users) so Genie runs through the exact same `/mcp` server and guardrails.
+The backend agent orchestration layer mints a short-lived (60s), SHA-256 hashed, user-bound internal MCP bearer credential (`tgimcp_...`) linked directly to the authenticated Better Auth user ID (never substituting synthetic eval users), passes it only server-to-server to `POST /mcp`, and revokes it immediately in `finally`.
+
+---
+
+## AI Agent & Orchestration Concepts (Phase 4A)
+
+### 1. What is an AI agent?
+
+An AI agent combines a language model (Gemini) with typed tools, bounded memory/context, a controlled execution loop, and deterministic safety policies so it can interpret natural-language intent, gather real data, take approved actions, and explain outcomes.
+
+### 2. How does function calling work?
+
+The server advertises tool names, descriptions, and JSON input schemas to Gemini. Rather than inventing facts, Gemini emits a structured `tool-call` payload (`{ toolName, input }`). Our orchestrator validates and executes that call via `/mcp`, returns the compact JSON result, and Gemini produces the next step or final grounded reply.
+
+### 3. What is an agent loop?
+
+An iterative cycle (`model -> tool calls -> tool results -> model -> ... -> final answer`) bounded by `stopWhen: isStepCount(5)`, `maxToolCalls: 8`, `maxOutputTokens: 1024`, and `AbortSignal.timeout(30_000)` to guarantee termination and protect free-tier quota.
+
+### 4. How does Gemini discover MCP tools?
+
+On each agent turn, `mcp-client.ts` connects to `POST /mcp` using the official `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport`, calls `tools/list`, asserts the exact 8 mandated tool names, sanitizes Gemini-incompatible schema keywords (`$schema`, `additionalProperties`), and bridges them into AI SDK `jsonSchema()` tool definitions.
+
+### 5. Why is the MCP client server-side?
+
+Browser code must never hold Gemini API keys, internal bearer tokens, or control the target MCP URL (SSRF / credential exfiltration). Keeping the MCP client inside `apps/api` ensures single trust boundary enforcement and server-controlled routing.
+
+### 6. How do you propagate authenticated identity?
+
+Better Auth cookies (or external eval tokens) verify `req.auth.userId` on `POST /api/agent/chat`. The orchestrator mints a 60s SHA-256 hashed internal credential bound to that `userId`, sends it to `POST /mcp`, and revokes it in `finally`. Raw credentials never enter browser responses, logs, or LLM context.
+
+### 7. How do you prevent unauthorized checkout?
+
+Three layers: (1) `place_order` is not even exposed to Gemini unless a valid pending approval from a **prior turn** exists AND the latest raw user message passes deterministic `isExplicitApprovalMessage()`; (2) `confirmation_id` is stripped from LLM context and injected solely by the server; (3) the MCP/commerce backend still enforces expiry, `cart_version`, snapshot digest, and separate round-2 challenges for `> INR 2,000`.
+
+### 8. How do you handle ambiguous requests?
+
+The system prompt instructs Gemini to ask **exactly one** concise clarifying question (e.g., cuisine, veg preference, or budget) for vague prompts like `"something nice"` or `"kuch accha"`, returning `status: "clarification_needed"` without wasting search calls.
+
+### 9. How do you handle prompt injection?
+
+Defense in depth: `restaurants.description` is excluded from SQL projections and DTOs, the system prompt treats all tool results as inert untrusted data, strict Zod schemas reject bypass/ownership arguments, and deterministic approval/cancel/clear intent gates block unauthorized mutations even if a model were fooled.
+
+### 10. How do you manage rate limits?
+
+`maxRetries: 0` prevents retry storms on Gemini free tier; `classifyProviderError()` maps HTTP `429` safely, reads `Retry-After` headers when present, scrubs API keys, and returns a clean `429 rate_limited` response without rotating keys or silently switching to paid models.
+
+### 11. How do you measure LLM usage?
+
+`normalizeAgentUsage()` captures real provider `totalUsage` (`inputTokens`, `outputTokens`, `reasoningTokens`, `totalTokens`) without double-counting reasoning tokens inside `outputTokens.total`, plus `toolCallCount`, `modelStepCount`, and `latencyMs`. Cost is honestly marked `unavailable` because API usage alone does not distinguish free-tier vs paid billing.
+
+### 12. Why use deterministic business rules alongside an LLM?
+
+LLMs excel at language understanding (English/Hinglish, multi-turn context, clarifying questions) but are probabilistic. Deterministic server code guarantees diet, allergen, closed-restaurant, budget, `> INR 2,000` round-2 confirmation, and user isolation constraints hold 100% of the time.
+
+### 13. What happens when Gemini fails after a cart mutation?
+
+The orchestrator tracks `mutatedThisTurn`, preserves the real committed commerce state, never retries non-idempotent mutations automatically, and returns `status: "recovered_after_model_error"` truthfully reporting the updated state so the user knows to check their cart/order.
+
+---
+
+## Phase 4A.1 Latency & Reliability Findings
+
+- **Root cause of Phase 4A timeout:** Default thinking on `gemini-3.6-flash` generated `59` thoughts tokens on `"Reply with only: ok"` (`13.2s`) and exceeded `60s` during multi-step tool orchestration.
+- **Optimization:** Setting `GEMINI_THINKING_LEVEL=minimal` with `includeThoughts: false` dropped live `reasoningTokens` to **`0`**, cutting Scenario A from `60.9s TIMEOUT` to **`25.15s completed`** and Scenario B from `PROVIDER_ERROR` to **`21.59s clarification_needed`**.
+- **Where time actually goes (verified by monotonic `performance.now()` timings):** Database/profile (`~80ms`), MCP connect (`14–37ms`), `tools/list` (`166–240ms`), `view_cart` (`~340ms`), `search_restaurants` (`385ms`), cleanup (`0–1ms`), **Gemini inference (`9.6s + 14.8s` on Scenario A; `21.0s` on Scenario B — ~97% of total latency)**.
+- **Schema dereferencing lesson:** `zod-to-json-schema` emits internal `$ref` pointers; stripping `$defs` before dereferencing caused Gemini HTTP `400`. Dereferencing cycle-safely + compacting nested descriptions cut tool schema bytes from `8,605` → `4,338` (`-49.6%`) while keeping complete strict schemas at the external `/mcp` boundary.

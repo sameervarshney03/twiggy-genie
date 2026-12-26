@@ -19,6 +19,8 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "mcp:smoke": "pnpm run build:packages && pnpm --filter @twiggy/api exec tsx src/mcp/smoke.ts",
+    "agent:check": "pnpm run build:packages && pnpm --filter @twiggy/api exec tsx src/agent/check.ts",
+    "agent:smoke": "pnpm run build:packages && pnpm --filter @twiggy/api exec tsx src/agent/smoke.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:check": "pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db db:check",

@@ -204,3 +204,38 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** MCP requires tool `outputSchema` JSON Schemas to have `type: "object"`, and `place_order` must return both `ORDER_CREATED` and round-1 high-value/default-budget `ADDITIONAL_CONFIRMATION_REQUIRED` challenges without dropping the round-2 `confirmation_id`.
 - **Decision:** Define `place_order`'s output as a flat object schema discriminated by `status` (`ORDER_CREATED` | `ADDITIONAL_CONFIRMATION_REQUIRED`) and `orderCreated` boolean, returning round-1 challenges with `isError: false`, `requiresUserApproval: true`, and the replacement round-2 `confirmation_id`.
 - **Consequences:** Broad MCP client/Inspector compatibility and lossless propagation of separate human approval rounds.
+
+## ADR-030: Short-Lived In-Process Internal MCP Credentials for Web Users
+
+- **Status:** Accepted (Implemented in Phase 4A)
+- **Context:** `POST /mcp` requires `Authorization: Bearer <token>`, while Better Auth web users authenticate via HTTP-only cookies. Creating synthetic evaluation users for every web user turn would pollute the `user` and `eval_tokens` tables.
+- **Decision:** Issue 60-second SHA-256 hashed internal MCP bearer tokens (`tgimcp_...`) scoped to the verified `auth.userId`, verified inside `mcp-router.ts`, and revoked immediately inside `finally` at the end of every agent turn.
+- **Consequences:** Zero synthetic eval user pollution, zero DB token row bloat, identical `/mcp` guardrail enforcement for web and external clients. (Note: single-instance monolith assumption; multi-replica scale-out would move this store to shared storage.)
+
+## ADR-031: Server-Enforced Minimum Approval Gate & Hidden `confirmation_id`
+
+- **Status:** Accepted (Implemented in Phase 4A)
+- **Context:** LLMs can be prompt-injected or misinterpret conditional edits (`"Yes, but make it two"`) as order approval, and passing raw `confirmation_id` UUIDs through LLM context risks fabrication or reuse.
+- **Decision:** Strip `confirmation_id` from model-facing tool outputs and public traces, hide `place_order` unless a valid pending approval from a **previous turn** exists AND the latest raw user message passes deterministic `isExplicitApprovalMessage()`, and always inject the server-stored `confirmation_id`. Require explicit intent checks for `cancel_order` and `add_to_cart(mode="clear")`.
+- **Consequences:** Structurally blocks same-turn checkout, auto-confirm bypasses, conditional-edit checkouts, and automatic round-2 high-value retries.
+
+## ADR-032: Vercel AI SDK v7 (`ai@7.1.20`) + `@ai-sdk/google@4.0.149`
+
+- **Status:** Accepted (Implemented in Phase 4A)
+- **Context:** Workspace pins `zod@3.25.76` and Node `v22.16.0`.
+- **Decision:** Install `ai@7.1.20` and `@ai-sdk/google@4.0.149` (both declare `zod: ^3.25.76 || ^4.1.8` and `node: >=22`), use `generateText` + `isStepCount(5)` + `jsonSchema()`, sanitize Gemini function declaration schemas (`$schema`, `additionalProperties`, nullable `anyOf`) without weakening MCP server Zod `.strict()` checks, and use `MockLanguageModelV4` for offline tests.
+- **Consequences:** Zero new peer dependency warnings and zero free-tier token spend during routine tests.
+
+## ADR-033: Gemini Thinking Level Configuration & Internal Token TTL Safety Margin
+
+- **Status:** Accepted (Implemented in Phase 4A.1)
+- **Context:** Default thinking on `gemini-3.6-flash` consumed `59` thoughts tokens on `"Reply with only: ok"` (`13.2s`) and caused a `60.9s` timeout in Phase 4A `agent:smoke`. Additionally, equal `60s` internal MCP token TTL and `60s` request timeout risked a tail-end expiration race.
+- **Decision:** Configure `GEMINI_THINKING_LEVEL=minimal` via typed `providerOptions.google.thinkingConfig = { thinkingLevel, includeThoughts: false }` (never mixing `thinkingBudget` and `thinkingLevel`). Set internal MCP token TTL to `timeoutMs + 15_000` (`75s` default) while still revoking immediately inside `finally`.
+- **Consequences:** Dropped live `reasoningTokens` to `0`, brought Scenario A from `60.9s TIMEOUT` to `25.15s completed` and Scenario B from `PROVIDER_ERROR` to `21.6s clarification_needed`, and eliminated tail-end token expiry races.
+
+## ADR-034: Provider-Facing Tool Schema Compaction
+
+- **Status:** Accepted (Implemented in Phase 4A.1)
+- **Context:** MCP `tools/list` JSON Schemas totaled `8,605` bytes with duplicate `$ref` targets and verbose property descriptions repeated between `search_restaurants` and `get_menu`, causing Gemini HTTP `400` (`$ref` error) and excess input tokens.
+- **Decision:** Dereference internal `$ref` pointers (cycle-safe), strip `$schema`/`additionalProperties`/`$defs`/`definitions`/nested `description` keys, and supply concise descriptions **only** in the Gemini-facing adapter (`mcp-client.ts`). Keep complete strict Zod schemas and descriptions untouched at the external `/mcp` boundary.
+- **Consequences:** Reduced total tool schema payload from `8,605` → `4,338` bytes (`-49.6%`) with `bad: []` across all 7 tools while preserving full server-side validation.

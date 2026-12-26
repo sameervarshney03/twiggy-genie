@@ -1,6 +1,10 @@
 import http from "node:http";
 import { createDbClient, loadRootEnv, sanitizeDbError } from "@twiggy/db";
 import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
+import { createAgentOrchestrator } from "./agent/agent-orchestrator.js";
+import { createInMemoryConversationStore } from "./agent/conversation-store.js";
+import { createInternalMcpAuthService } from "./agent/internal-mcp-auth.js";
+import { createGeminiLanguageModel } from "./agent/provider.js";
 import { createApp } from "./app.js";
 import { createBetterAuth } from "./auth/better-auth.js";
 import {
@@ -26,6 +30,8 @@ const evalTokenService = createEvalTokenService({
   repo: createDrizzleEvalTokenRepository(dbHandle.db),
   ttlSeconds: env.EVAL_TOKEN_TTL_SECONDS,
 });
+
+const internalMcpAuth = createInternalMcpAuthService();
 
 const profileService = createProfileService({
   repo: createDrizzleProfileRepository(dbHandle.db),
@@ -58,6 +64,28 @@ const checkoutOrderService = createCheckoutOrderService({
   },
 });
 
+const conversationStore = createInMemoryConversationStore();
+
+const agentOrchestrator = createAgentOrchestrator({
+  getModel: () =>
+    createGeminiLanguageModel({
+      apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+      modelId: env.GEMINI_MODEL,
+    }),
+  modelId: env.GEMINI_MODEL,
+  thinkingLevel: env.GEMINI_THINKING_LEVEL,
+  mcpUrl: env.MCP_SERVER_URL,
+  internalMcpAuth,
+  profileService,
+  conversationStore,
+  config: {
+    maxSteps: env.AGENT_MAX_STEPS,
+    maxToolCalls: env.AGENT_MAX_TOOL_CALLS,
+    maxOutputTokens: env.AGENT_MAX_OUTPUT_TOKENS,
+    timeoutMs: env.AGENT_TIMEOUT_MS,
+  },
+});
+
 const app = createApp({
   env,
   authHandler: toNodeHandler(auth),
@@ -71,10 +99,12 @@ const app = createApp({
     return { userId: session.user.id };
   },
   evalTokenService,
+  internalMcpAuth,
   profileService,
   catalogueService,
   cartService,
   checkoutOrderService,
+  agentOrchestrator,
 });
 
 const server = http.createServer(app);

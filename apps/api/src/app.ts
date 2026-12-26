@@ -2,6 +2,9 @@ import { type HealthResponse } from "@twiggy/shared";
 import cors from "cors";
 import express, { type Express, type RequestHandler } from "express";
 import helmet from "helmet";
+import { type AgentOrchestrator } from "./agent/agent-orchestrator.js";
+import { createAgentRouter } from "./agent/agent-router.js";
+import { type InternalMcpAuthService } from "./agent/internal-mcp-auth.js";
 import { createRequireAuth, type SessionLookupFn } from "./auth/auth-middleware.js";
 import { type EvalTokenService } from "./auth/eval-token-service.js";
 import { type ProfileService } from "./auth/profile-service.js";
@@ -27,10 +30,12 @@ export interface CreateAppOptions {
   authHandler?: RequestHandler;
   getSession?: SessionLookupFn;
   evalTokenService?: EvalTokenService;
+  internalMcpAuth?: InternalMcpAuthService;
   profileService?: ProfileService;
   catalogueService?: CatalogueService;
   cartService?: CartService;
   checkoutOrderService?: CheckoutOrderService;
+  agentOrchestrator?: AgentOrchestrator;
   mcpAllowedOrigins?: readonly string[];
 }
 
@@ -44,10 +49,12 @@ export function createApp(options: CreateAppOptions): Express {
     authHandler,
     getSession,
     evalTokenService,
+    internalMcpAuth,
     profileService,
     catalogueService,
     cartService,
     checkoutOrderService,
+    agentOrchestrator,
     mcpAllowedOrigins,
   } = options;
   const isTest = env.NODE_ENV === "test";
@@ -144,6 +151,19 @@ export function createApp(options: CreateAppOptions): Express {
     if (cartService && checkoutOrderService) {
       app.use(createOrderCartRouter({ cartService, checkoutOrderService, requireAuth }));
     }
+    if (agentOrchestrator) {
+      const agentRateLimiter = createIpRateLimiter({
+        windowMs: 60_000,
+        maxRequests: env.AGENT_RATE_LIMIT_PER_MIN,
+      });
+      app.use(
+        createAgentRouter({
+          orchestrator: agentOrchestrator,
+          requireAuth,
+          rateLimiter: agentRateLimiter,
+        }),
+      );
+    }
   }
 
   if (evalTokenService && catalogueService && cartService && checkoutOrderService) {
@@ -151,6 +171,7 @@ export function createApp(options: CreateAppOptions): Express {
       createMcpRouter({
         allowedOrigins: mcpAllowedOrigins ?? [env.WEB_ORIGIN],
         evalTokenService,
+        internalMcpAuth,
         catalogueService,
         cartService,
         checkoutOrderService,

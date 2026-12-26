@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { Logger } from "pino";
+import { type InternalMcpAuthService } from "../agent/internal-mcp-auth.js";
 import { type EvalTokenService } from "../auth/eval-token-service.js";
 import { parseAuthorizationHeader } from "../auth/token-crypto.js";
 import { type CartService } from "../commerce/cart-service.js";
@@ -13,6 +14,7 @@ import { createTwiggyMcpServer } from "./mcp-server.js";
 export interface McpRouterOptions {
   allowedOrigins: readonly string[];
   evalTokenService: EvalTokenService;
+  internalMcpAuth?: InternalMcpAuthService;
   catalogueService: CatalogueService;
   cartService: CartService;
   checkoutOrderService: CheckoutOrderService;
@@ -34,6 +36,7 @@ export function createMcpRouter(options: McpRouterOptions): Router {
   const {
     allowedOrigins,
     evalTokenService,
+    internalMcpAuth,
     catalogueService,
     cartService,
     checkoutOrderService,
@@ -64,7 +67,11 @@ export function createMcpRouter(options: McpRouterOptions): Router {
       }
 
       try {
-        req.auth = await evalTokenService.verifyBearerToken(parsed.token);
+        if (internalMcpAuth?.isInternalToken(parsed.token)) {
+          req.auth = internalMcpAuth.verifyBearerToken(parsed.token);
+        } else {
+          req.auth = await evalTokenService.verifyBearerToken(parsed.token);
+        }
       } catch (err) {
         if (err instanceof HttpError && err.statusCode === 401) {
           res.setHeader("WWW-Authenticate", 'Bearer realm="twiggy-mcp", error="invalid_token"');
