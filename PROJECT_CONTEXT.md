@@ -125,4 +125,4 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. All **3** Drizzle migrations (`0000`, `0001_low_electro.sql`, `0002_late_drax.sql`) are already applied on both the primary DB and the isolated testing branch. Remaining major item: build the reproducible **40-intent evaluation runner** under `evals/` (currently only `evals/README.md`).
+3. All **3** Drizzle migrations (`0000`, `0001_low_electro.sql`, `0002_late_drax.sql`) are already applied on both the primary DB and the isolated testing branch. **Phase M6 evaluation harness (`evals/`) is implemented** (`pnpm eval:validate`, `pnpm eval:smoke`, `pnpm eval:run`, `pnpm eval:report`, 12/12 supplemental safety checks). Initial 5-case live smoke run completed (`0/5` task pass due to Gemini `503`/`60s` timeouts + two real bugs since fixed: `yes,? confirm` & vague Result-First guard; `5/5` constraint-compliant with `0` violations). Full 40-intent run pending.

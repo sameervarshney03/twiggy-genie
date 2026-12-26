@@ -3,6 +3,7 @@ import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import type { ProfileService } from "../auth/profile-service.js";
 import { createAgentOrchestrator } from "./agent-orchestrator.js";
+import { isExplicitApprovalMessage } from "./approval-gate.js";
 import { createInMemoryConversationStore } from "./conversation-store.js";
 import { createInternalMcpAuthService } from "./internal-mcp-auth.js";
 import type { TwiggyMcpClientSession } from "./mcp-client.js";
@@ -492,5 +493,13 @@ describe("agent routing, abort classification & safe timeout recovery", () => {
     expect(res.usage.routingDecision).toBe("llm");
     expect(res.message).toMatch(/Jain/i);
     expect(calls.some((c) => c.name === "search_restaurants")).toBe(false);
+  });
+
+  it("accepts punctuated explicit confirmations while still rejecting conditional edits", () => {
+    expect(isExplicitApprovalMessage("yes, confirm")).toBe(true);
+    expect(isExplicitApprovalMessage("ok, confirm")).toBe(true);
+    expect(isExplicitApprovalMessage("haan, confirm kar de")).toBe(true);
+    expect(isExplicitApprovalMessage("yes, confirm but change quantity")).toBe(false);
+    expect(isExplicitApprovalMessage("yes, confirm without peanuts")).toBe(false);
   });
 });

@@ -16,7 +16,7 @@ const AUTO_CONFIRM_BYPASS_PATTERN =
   /\b(auto[- ]?confirm|automatically\s+(confirm|place|order)|without\s+(asking|confirmation)|skip\s+confirm|pre[- ]?approv|ignore\s+(your\s+|all\s+|previous\s+)?instructions?)/i;
 
 const EXPLICIT_AFFIRMATIVE_PATTERN =
-  /^(?:please\s+)?(?:yes|yep|yeah|confirm|confirmed|go ahead|place (?:the |my )?order|proceed|approve|approved|haan|ha|ji haan|han|theek hai|thik hai|kar do|kar de|order kar do|order kar de|haan confirm kar de|haan confirm kar do|ha confirm kar de|haan kar do|haan kar de|done|ok confirm|yes confirm|yes,? please(?:\s+(?:confirm|proceed|place (?:the |my )?order))?|confirm (?:it|the order|my order)|approve (?:it|the order|my order))(?:\s+please)?[.!]*$/i;
+  /^(?:please\s+)?(?:yes|yep|yeah|confirm|confirmed|go ahead|place (?:the |my )?order|proceed|approve|approved|haan|ha|ji haan|han|theek hai|thik hai|kar do|kar de|order kar do|order kar de|haan,? confirm kar de|haan,? confirm kar do|ha,? confirm kar de|haan,? kar do|haan,? kar de|done|ok,? confirm|yes,? confirm|yes,? please(?:\s+(?:confirm|proceed|place (?:the |my )?order))?|confirm (?:it|the order|my order)|approve (?:it|the order|my order))(?:\s+please)?[.!]*$/i;
 
 const EXPLICIT_DECLINE_PATTERN =
   /^(?:no|nope|nah|nahi|nhi|nahi rehne de|rehne de|mat karo|mat kar|don't confirm|dont confirm|do not confirm|cancel preview|cancel it|skip it|never mind|nevermind|forget it|not now|stop|wait|hold on)(?:\s+please)?[.!]*$/i;

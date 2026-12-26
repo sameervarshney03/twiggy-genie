@@ -13,6 +13,7 @@ export default tseslint.config(
       "**/out/**",
       "**/build/**",
       "**/coverage/**",
+      "eval-results/**",
       "data/raw/**",
       "**/*.d.ts",
     ],

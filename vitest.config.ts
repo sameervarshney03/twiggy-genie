@@ -9,11 +9,17 @@ export default defineConfig({
     alias: {
       "@twiggy/shared": path.resolve(rootDir, "packages/shared/src/index.ts"),
       "@twiggy/db": path.resolve(rootDir, "packages/db/src/index.ts"),
+      zod: path.resolve(rootDir, "apps/api/node_modules/zod"),
     },
   },
   test: {
     environment: "node",
-    include: ["packages/**/src/**/*.test.ts", "apps/**/src/**/*.test.ts", "tests/**/*.test.ts"],
+    include: [
+      "packages/**/src/**/*.test.ts",
+      "apps/**/src/**/*.test.ts",
+      "evals/**/*.test.ts",
+      "tests/**/*.test.ts",
+    ],
     exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**", "**/*.integration.test.ts"],
     restoreMocks: true,
     clearMocks: true,

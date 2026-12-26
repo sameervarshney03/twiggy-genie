@@ -20,6 +20,7 @@ import {
   hasCancelOrderIntent,
   hasClearCartIntent,
   isExplicitApprovalMessage,
+  isVagueRequest,
 } from "./approval-gate.js";
 import { type ConversationRepository, type TurnLease } from "./conversation-store.js";
 import { computeInternalTokenTtlMs, type InternalMcpAuthService } from "./internal-mcp-auth.js";
@@ -1765,6 +1766,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             !orderCreatedThisTurn &&
             modelToolsCalledThisTurn.length === 1 &&
             modelToolsCalledThisTurn[0] === "search_restaurants" &&
+            !isVagueRequest(message) &&
             isSimpleSearchRequest(message)
           ) {
             stoppedResultFirst = true;

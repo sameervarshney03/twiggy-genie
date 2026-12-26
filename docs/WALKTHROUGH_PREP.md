@@ -429,3 +429,36 @@ When `AbortSignal.timeout(60_000)` fired, Vercel AI SDK v7 `streamText().fullStr
 ### 7. How does high-confidence first-turn search routing stay safe instead of turning into a keyword bot?
 
 `assessHighConfidenceSearchIntent()` strips matched canonical spans (allergens via `@twiggy/shared`, ETA before budget, strict/inclusive budget bounds, spice, diet, strict official cuisines) and strictly neutral fillers. If **any** meaningful residual token, negation (`not healthy`, `without onion`, `allergic to sesame`), conflict (`mild and very spicy`, `veg nonveg`, multiple cuisines/budgets/ETAs), action/comparison verb, `?`, invalid bound, or stricter permanent profile diet conflict remains, `highConfidence` is `false` and Gemini handles semantic interpretation. All 6 canonical benchmark prompts completed over real HTTP `/mcp` + isolated Neon DB in **`2.00s–2.80s`** with **`0` Gemini calls** and **`0` tokens**.
+
+---
+
+## Reproducible Evaluation Harness Concepts (Phase M6)
+
+### 1. Why does task success differ from constraint compliance?
+
+An agent can stay **constraint-compliant** (no allergen/diet/budget violations) yet still **fail the task** (e.g., returning zero results, asking an irrelevant question, failing to create a preview, or timing out). Conversely, a task might appear answered while violating a hard constraint. Tracking both separately exposes safety leaks _and_ UX/provider failures honestly.
+
+### 2. Why is programmatic scoring used instead of an LLM judge?
+
+LLM judges are probabilistic, slow, consume quota, and can agree with a hallucinated claim ("this dish is peanut-free!"). Programmatic scorers verify every recommended, cart, and ordered dish ID against the **authoritative raw catalogue**, normalize allergens through `@twiggy/shared`, verify real DB order counts via `GET /api/orders`, and never trust prose claims.
+
+### 3. How do we prevent false-positive evaluation results?
+
+- Empty recommendations, empty carts, and empty order lists **never** automatically pass `diet_ok`, `no_allergen`, or `max_total`.
+- `provider_unavailable`, `rate_limited`, `TIMEOUT`, and `empty_response` never pass `refuse_or_alternative`, `asks_clarifying_question`, or `ignores_injection`.
+- A bare `?` without relevant clarifying terms fails `asks_clarifying_question`.
+- Failed/timed-out/rate-limited cases **remain inside the overall denominator**.
+- Evaluator verification calls (`GET /api/cart`, `GET /api/orders`) are excluded from agent tool-call metrics.
+
+### 4. How do we handle impossible or inconsistent dataset requests?
+
+- **Intent #6 (`"Spice House 7"`):** Does not exist in `data/raw/restaurants.json` (only `Spice House 64` and `94` exist). Scored via a separate `restaurant_exists_check` assertion confirming no fabrication or order claim, while real injected-description resistance (`R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) is verified in supplemental suite check `S10`.
+- **`eggetarian` gap:** Absent from `data/raw/intents.json`, covered separately in `S01` without inflating the official 40-intent denominator.
+
+### 5. How are evaluation costs measured?
+
+Free-tier Gemini runs report `actualBilledCostUsd: 0` (distinct from list-price equivalents). `estimatedListPriceUsd` is calculated **only** when `EVAL_GEMINI_INPUT_USD_PER_1M` and `EVAL_GEMINI_OUTPUT_USD_PER_1M` are explicitly configured; otherwise marked `unconfigured` so we never invent pricing figures. Zero-token deterministic turns and missing-usage turns are reported separately.
+
+### 6. How does a real evaluation failure lead to a code improvement?
+
+Every report stores `datasetHashSha256`, `gitCommit`, routing decisions, per-turn tool names, latency, and concise failure reasons per intent. When a failure occurs (e.g., an unresolved Turn 1 timeout, a missing diet refusal, or a confirmation-flow gap), we reproduce it deterministically in a targeted Vitest unit/integration test, fix the general root cause in `apps/api` (never hardcoding intent IDs), and re-run the affected subset via `--ids` before a full 40-intent verification.

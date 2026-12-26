@@ -70,6 +70,10 @@ _(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require 
 | `pnpm agent:check`        | Minimal live Gemini generation + function-calling check              |
 | `pnpm agent:smoke`        | Controlled 2-prompt live Gemini + real `/mcp` smoke (isolated DB)    |
 | `pnpm agent:stream-smoke` | Controlled 1-prompt live Gemini SSE stream smoke (TTFE/TTFT)         |
+| `pnpm eval:validate`      | Validate all 40 official intents & dataset hashes (offline)          |
+| `pnpm eval:smoke`         | Run 5-case live smoke eval (all 8 expect keys) + 12 safety checks    |
+| `pnpm eval:run`           | Run full 40-intent live evaluation (isolated `TEST_DATABASE_URL`)    |
+| `pnpm eval:report`        | Regenerate JSON/Markdown reports from saved checkpoints              |
 | `pnpm format`             | Format files with Prettier                                           |
 | `pnpm format:check`       | Verify Prettier formatting                                           |
 | `pnpm db:check`           | Read-only connectivity & preflight schema check                      |
@@ -172,8 +176,8 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 4B + 4C — Persistent conversations, approval FSM, Hinglish fast paths, SSE chat streaming (`POST /api/agent/chat/stream`), live order tracking SSE (`GET /api/orders/:orderId/stream`), & `docs/FRONTEND_CONTRACT.md`
 - [x] Phase 5A — Complete functional Next.js frontend (`apps/web`), design system, timeout-after-recommendations recovery, & Playwright E2E suite
 - [x] Phase 5A.1 — Premium UI/UX refinement, realistic food photography (`55.1%` dish coverage + neutral category fallbacks), budget constraint propagation, & Result-First single-step search
-- [ ] Phase 5B — Reproducible evals (target: all 40 intents)
-- [ ] Phase 6 — Polish, bonus targets, deployment
+- [x] Phase M6 — Reproducible evaluation harness (`evals/`, all 40 intents validated, 12 supplemental safety checks, evaluator unit tests)
+- [ ] Phase 6 — Full 40-intent run, bonus targets, deployment
 
 ## Official Contract (Implemented)
 
