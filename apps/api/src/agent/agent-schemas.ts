@@ -44,6 +44,16 @@ export const agentResponseSourceSchema = z.enum([
 ]);
 export type AgentResponseSource = z.infer<typeof agentResponseSourceSchema>;
 
+export const agentRoutingDecisionSchema = z.enum([
+  "deterministic_fast_path",
+  "high_confidence_search",
+  "continuation_fast_path",
+  "llm",
+  "timeout_recovery",
+  "empty_output_recovery",
+]);
+export type AgentRoutingDecision = z.infer<typeof agentRoutingDecisionSchema>;
+
 export const agentUsageSchema = z.object({
   modelId: z.string(),
   inputTokens: z.number().int().nonnegative().nullable(),
@@ -54,6 +64,7 @@ export const agentUsageSchema = z.object({
   modelStepCount: z.number().int().nonnegative(),
   fallbackUsed: z.boolean().optional(),
   responseSource: agentResponseSourceSchema.optional(),
+  routingDecision: agentRoutingDecisionSchema.optional(),
   costStatus: z.enum(["unavailable"]),
   costNote: z.string(),
 });

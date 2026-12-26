@@ -698,7 +698,7 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
     expect(internalMcpAuth.activeCount()).toBe(0);
   });
 
-  it("completes straightforward search in ONE model step (result-first) and skips step-2 LLM call", async () => {
+  it("routes high-confidence search with ZERO Gemini calls and completes unresolved search in ONE step (result-first)", async () => {
     expect(isSimpleSearchRequest("Spicy veg under ₹300")).toBe(true);
     expect(isSimpleSearchRequest("Compare top two biryani options")).toBe(false);
     expect(isSimpleSearchRequest("Add paneer butter masala to my cart")).toBe(false);
@@ -768,9 +768,28 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
       mcpClientFactory: async () => mock.session,
     });
 
-    const res = await orch.chat({
+    // High-confidence first-turn search: 0 Gemini calls
+    const fast = await orch.chat({
       userId: "u1",
       message: "Spicy veg under ₹300",
+    });
+    expect(callCount).toBe(0);
+    expect(fast.status).toBe("completed");
+    expect(fast.usage.modelStepCount).toBe(0);
+    expect(fast.usage.responseSource).toBe("deterministic_fast_path");
+    expect(fast.usage.routingDecision).toBe("high_confidence_search");
+    expect(fast.recommendations[0]?.appliedConstraints).toEqual({
+      requestedDiet: "veg",
+      maxPriceInr: 299,
+      maxTotalInr: 300,
+      strictMaxTotal: true,
+      minSpice: 3,
+    });
+
+    // Unresolved modifier ("comforting") still goes to Gemini and stops after step 1 (result-first)
+    const res = await orch.chat({
+      userId: "u1",
+      message: "Comforting spicy veg under ₹300",
     });
 
     expect(callCount).toBe(1);
@@ -778,6 +797,7 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
     expect(res.usage.modelStepCount).toBe(1);
     expect(res.usage.fallbackUsed).toBe(false);
     expect(res.usage.responseSource).toBe("grounded_search");
+    expect(res.usage.routingDecision).toBe("llm");
     expect(res.recommendations).toHaveLength(1);
     expect(res.recommendations[0]?.appliedConstraints).toEqual({
       maxPriceInr: 299,
@@ -857,7 +877,7 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
       mcpClientFactory: async () => mock.session,
     });
 
-    const first = await orch.chat({ userId: "u1", message: "Spicy veg under ₹300" });
+    const first = await orch.chat({ userId: "u1", message: "Comforting spicy veg under ₹300" });
     expect(first.status).toBe("completed");
     expect(first.recommendations).toHaveLength(1);
 

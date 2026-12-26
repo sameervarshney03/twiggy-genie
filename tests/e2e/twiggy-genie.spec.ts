@@ -255,7 +255,8 @@ test.describe("Twiggy Genie Phase 5A.1 refined end-to-end journey", () => {
 
     await page.waitForURL("**/chat");
     const composer = page.getByLabel("Message Twiggy Genie");
-    await composer.fill("i want something spicy which is good for health");
+    // Unresolved modifier ("comforting") hits the empty mock model to verify NO false "Done!"
+    await composer.fill("i want something comforting and spicy which is good for health");
     await composer.press("Enter");
 
     await expect(page.getByText(/Healthy cuisine/i)).toBeVisible({ timeout: 20_000 });

@@ -125,4 +125,4 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 1. Read `AGENTS.md`, `PROJECT_CONTEXT.md`, and latest `BUILD_LOG.md`.
 2. Run `git status` and `git log -n 5 --oneline`.
-3. Run `pnpm db:migrate` manually when ready to add `conversations` + `conversation_messages` (`0002_late_drax.sql`) to the primary DB, then begin **Phase 5** (`apps/web` UI + evals).
+3. All **3** Drizzle migrations (`0000`, `0001_low_electro.sql`, `0002_late_drax.sql`) are already applied on both the primary DB and the isolated testing branch. Remaining major item: build the reproducible **40-intent evaluation runner** under `evals/` (currently only `evals/README.md`).

@@ -422,6 +422,10 @@ Unambiguous follow-ups (`"show me food"`, `"haan dikhao"`, `"show options"`, `"s
 
 Monotonic timings on live `repro-delhi.ts` showed `<800ms` total non-LLM overhead (`profileLoadMs: 74`, `conversationLoadMs: 162`, `mcpConnectMs: 75`, `mcpToolDiscoveryMs: 174`, `initialCartFetchMs: 313`, `providerPrepMs: 1`). More than `98%` of first-turn latency is `gemini-3.6-flash` free-tier inference (`40–60s+`).
 
-### 6. Why did a Turn 1 timeout route to `empty_model_recovery` instead of `provider_unavailable`?
+### 6. Why did a Turn 1 timeout previously route to `empty_model_recovery`, and how was it fixed?
 
-When `AbortSignal.timeout(60_000)` fires, Vercel AI SDK v7 `streamText().fullStream` emits `{ type: "abort" }` instead of throwing into `catch`. Our outcome-aware handler still returns a truthful `clarification_needed` reply (`timedOut: true`, `aborted: true`, zero `"Done!"` false success) and preserves `{ cuisine: "Healthy", minSpice: 3 }` so Turn 2 recovers in `1.88s`.
+When `AbortSignal.timeout(60_000)` fired, Vercel AI SDK v7 `streamText().fullStream` emitted `{ type: "abort" }` and exited normally instead of throwing into `catch`. We now break immediately on `{ type: "abort" }` (and guard `text-delta` / `tool.execute` with `turnFinalized` and abort flags), throw a typed `TimeoutError` / `AbortError` into the unified `catch` block, report accurate `PROVIDER_TIMEOUT` / `streamDiagnostics`, ignore late deltas/tools, and run safe search-only recovery **only** when the request is completely represented, no search/mutation ran yet, no approval is pending, and the client did not disconnect.
+
+### 7. How does high-confidence first-turn search routing stay safe instead of turning into a keyword bot?
+
+`assessHighConfidenceSearchIntent()` strips matched canonical spans (allergens via `@twiggy/shared`, ETA before budget, strict/inclusive budget bounds, spice, diet, strict official cuisines) and strictly neutral fillers. If **any** meaningful residual token, negation (`not healthy`, `without onion`, `allergic to sesame`), conflict (`mild and very spicy`, `veg nonveg`, multiple cuisines/budgets/ETAs), action/comparison verb, `?`, invalid bound, or stricter permanent profile diet conflict remains, `highConfidence` is `false` and Gemini handles semantic interpretation. All 6 canonical benchmark prompts completed over real HTTP `/mcp` + isolated Neon DB in **`2.00s–2.80s`** with **`0` Gemini calls** and **`0` tokens**.

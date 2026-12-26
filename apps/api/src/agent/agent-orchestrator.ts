@@ -8,6 +8,7 @@ import {
   type AgentChatResponse,
   type AgentConfig,
   type AgentRecommendation,
+  type AgentRoutingDecision,
   type AgentToolTraceItem,
   type AgentTraceEventType,
   type PendingApprovalSummary,
@@ -35,6 +36,7 @@ import {
   type GeminiThinkingLevel,
 } from "./provider.js";
 import {
+  assessHighConfidenceSearchIntent,
   diversifyRecommendations,
   extractPreferencesFromToolArgs,
   extractSearchPreferencesFromMessage,
@@ -410,8 +412,10 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       let eventSeq = 0;
       let modelStepIndex = 0;
       let lease: TurnLease | null = null;
+      let turnFinalized = false;
 
       const emitStream = (event: SseEventEnvelope["event"], payload: Record<string, unknown>) => {
+        if (turnFinalized) return;
         eventSeq += 1;
         if (ttfeMs === undefined) {
           ttfeMs = roundMs(startMono);
@@ -580,6 +584,10 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       const isContinuation = isGenericContinuationMessage(message);
       const isShowMore = isShowMoreMessage(message);
       const messageSearchPrefs = isContinuation ? {} : extractSearchPreferencesFromMessage(message);
+      const highConfidenceAssessment =
+        isContinuation || isTopicReset
+          ? { highConfidence: false, preferences: {}, residualTokens: [] }
+          : assessHighConfidenceSearchIntent(message, { profileDiet: profile.diet });
       let activeSearchPreferences: ActiveSearchPreferences = isContinuation
         ? storedSearchPrefs
         : isTopicReset || hasAnySearchPreference(messageSearchPrefs)
@@ -587,6 +595,24 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               topicReset: isTopicReset,
             })
           : storedSearchPrefs;
+      // Only start from current-turn preferences when high-confidence first-turn routing runs
+      // with a topic/new-search intent (still unions any accumulated allergens from this conversation).
+      const highConfidenceSearchPrefs: ActiveSearchPreferences =
+        highConfidenceAssessment.highConfidence
+          ? {
+              ...highConfidenceAssessment.preferences,
+              ...(storedSearchPrefs.allergens || highConfidenceAssessment.preferences.allergens
+                ? {
+                    allergens: [
+                      ...new Set([
+                        ...(storedSearchPrefs.allergens ?? []),
+                        ...(highConfidenceAssessment.preferences.allergens ?? []),
+                      ]),
+                    ],
+                  }
+                : {}),
+            }
+          : {};
       const seenDishIds = new Set<string>(isTopicReset ? [] : priorSeenDishIds);
 
       const seenCallSignatures = new Map<string, { result: string; isError: boolean }>();
@@ -670,6 +696,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           lastOrderId: nextLastOrderId,
           approvalState: nextApprovalState,
         });
+        turnFinalized = true;
 
         return {
           conversationId: conv.id,
@@ -736,7 +763,10 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           lastRecommendationsCount: conv.lastRecommendations.length,
         });
 
-        const zeroUsage = (toolCalls: number) => ({
+        const zeroUsage = (
+          toolCalls: number,
+          routingDecision: AgentRoutingDecision = "deterministic_fast_path",
+        ) => ({
           ...normalizeAgentUsage({
             modelId: "deterministic-fast-path",
             usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -744,6 +774,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             modelStepCount: 0,
           }),
           responseSource: "deterministic_fast_path" as const,
+          routingDecision,
         });
 
         if (fastPath?.kind === "APPROVE_PENDING" && pendingApproval) {
@@ -1050,22 +1081,47 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           return diversified;
         };
 
-        // Deterministic generic continuation fast path ("show me food", "haan dikhao",
-        // "show options", "show them", "aur dikhao", "show more") — ZERO Gemini inference
-        // when structured conversation search preferences already exist!
-        if (
-          isContinuation &&
-          !fastPath &&
-          !pendingApproval &&
-          hasAnySearchPreference(activeSearchPreferences)
-        ) {
-          const searchArgs = toSearchRestaurantsArgs(activeSearchPreferences, 6);
-          const excludeIds = isShowMore ? seenDishIds : undefined;
+        // Shared deterministic search executor calling real authenticated HTTP `/mcp`
+        // `search_restaurants` + optional `get_menu` enrichment. Never mutates cart/orders,
+        // and prevents duplicate searches via `searchExecutedThisTurn` + `seenCallSignatures`.
+        const executeDeterministicSearchViaMcp = async (
+          prefs: ActiveSearchPreferences,
+          opts?: { handleShowMore?: boolean; traceLabel?: string },
+        ): Promise<{
+          executed: boolean;
+          foundMatches: boolean;
+          exhaustedShowMore: boolean;
+          recommendations: AgentRecommendation[];
+          failed: boolean;
+        }> => {
+          if (!mcpSession || (searchExecutedThisTurn && !opts?.handleShowMore)) {
+            return {
+              executed: false,
+              foundMatches: false,
+              exhaustedShowMore: false,
+              recommendations: [],
+              failed: false,
+            };
+          }
+
+          const searchArgs = toSearchRestaurantsArgs(prefs, 6);
+          const sig = `search_restaurants:${JSON.stringify(searchArgs)}`;
+          if (seenCallSignatures.has(sig) && !opts?.handleShowMore) {
+            return {
+              executed: false,
+              foundMatches: turnRecommendations.length > 0,
+              exhaustedShowMore: false,
+              recommendations: turnRecommendations,
+              failed: false,
+            };
+          }
+
+          const excludeIds = opts?.handleShowMore ? seenDishIds : undefined;
           totalToolCalls += 1;
           toolsCalledThisTurn.push("search_restaurants");
           searchExecutedThisTurn = true;
           const tSearch = performance.now();
-          emitTrace("tool_started", "Searching with your active preferences", {
+          emitTrace("tool_started", opts?.traceLabel ?? "Searching with your active preferences", {
             tool: "search_restaurants",
             status: "started",
           });
@@ -1076,23 +1132,41 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             durationMs: sDur,
             isError: sRes.isError,
           });
+          seenCallSignatures.set(sig, { result: sRes.text, isError: sRes.isError });
 
-          if (!sRes.isError && sRes.structuredContent) {
-            emitTrace(
-              "tool_completed",
-              summarizeToolSuccess("search_restaurants", sRes.structuredContent),
-              { tool: "search_restaurants", status: "completed", durationMs: sDur },
-            );
-
-            // If "show more" hit zero unseen items on page 1, check offset pagination if available.
-            let freshRecs = await enrichSearchRecommendations(searchArgs, sRes.structuredContent, {
-              excludeDishIds: excludeIds,
+          if (sRes.isError || !sRes.structuredContent) {
+            toolExecutionFailures += 1;
+            emitTrace("tool_failed", "Search could not complete", {
+              tool: "search_restaurants",
+              status: "failed",
+              durationMs: sDur,
             });
-            const hasMorePages = Boolean(
-              (sRes.structuredContent.pagination as { hasMore?: boolean } | undefined)?.hasMore,
-            );
-            if (isShowMore && freshRecs.length === 0 && hasMorePages) {
-              const pagedArgs = { ...searchArgs, offset: seenDishIds.size };
+            return {
+              executed: true,
+              foundMatches: false,
+              exhaustedShowMore: false,
+              recommendations: [],
+              failed: true,
+            };
+          }
+
+          emitTrace(
+            "tool_completed",
+            summarizeToolSuccess("search_restaurants", sRes.structuredContent),
+            { tool: "search_restaurants", status: "completed", durationMs: sDur },
+          );
+
+          // If "show more" hit zero unseen items on page 1, check offset pagination if available.
+          let freshRecs = await enrichSearchRecommendations(searchArgs, sRes.structuredContent, {
+            excludeDishIds: excludeIds,
+          });
+          const hasMorePages = Boolean(
+            (sRes.structuredContent.pagination as { hasMore?: boolean } | undefined)?.hasMore,
+          );
+          if (opts?.handleShowMore && freshRecs.length === 0 && hasMorePages) {
+            const pagedArgs = { ...searchArgs, offset: seenDishIds.size };
+            const pagedSig = `search_restaurants:${JSON.stringify(pagedArgs)}`;
+            if (!seenCallSignatures.has(pagedSig)) {
               totalToolCalls += 1;
               toolsCalledThisTurn.push("search_restaurants");
               const tPage = performance.now();
@@ -1103,40 +1177,88 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 durationMs: pDur,
                 isError: pRes.isError,
               });
+              seenCallSignatures.set(pagedSig, { result: pRes.text, isError: pRes.isError });
               if (!pRes.isError && pRes.structuredContent) {
                 freshRecs = await enrichSearchRecommendations(pagedArgs, pRes.structuredContent, {
                   excludeDishIds: excludeIds,
                 });
               }
             }
+          }
 
-            if (freshRecs.length > 0) {
-              for (const r of freshRecs) {
-                if (r.dishId) seenDishIds.add(r.dishId);
-              }
-              recommendations = freshRecs;
-              turnRecommendations = freshRecs;
-              searchedThisTurn = true;
-              searchZeroMatchesThisTurn = false;
-              if (timeToFirstRecommendationMs === null) {
-                timeToFirstRecommendationMs = roundMs(startMono);
-              }
-              const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
-              emitStream("recommendations", {
-                recommendations: freshRecs,
-                ...(appliedConstraints ? { appliedConstraints } : {}),
-              });
-              const msg = buildGroundedSearchFallback(freshRecs);
+          if (freshRecs.length > 0) {
+            for (const r of freshRecs) {
+              if (r.dishId) seenDishIds.add(r.dishId);
+            }
+            recommendations = freshRecs;
+            turnRecommendations = freshRecs;
+            searchedThisTurn = true;
+            searchZeroMatchesThisTurn = false;
+            if (timeToFirstRecommendationMs === null) {
+              timeToFirstRecommendationMs = roundMs(startMono);
+            }
+            const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
+            emitStream("recommendations", {
+              recommendations: freshRecs,
+              ...(appliedConstraints ? { appliedConstraints } : {}),
+            });
+            return {
+              executed: true,
+              foundMatches: true,
+              exhaustedShowMore: false,
+              recommendations: freshRecs,
+              failed: false,
+            };
+          }
+
+          if (opts?.handleShowMore && seenDishIds.size > 0) {
+            return {
+              executed: true,
+              foundMatches: false,
+              exhaustedShowMore: true,
+              recommendations: [],
+              failed: false,
+            };
+          }
+
+          searchZeroMatchesThisTurn = true;
+          searchAlternativesCountThisTurn = Array.isArray(sRes.structuredContent.alternatives)
+            ? (sRes.structuredContent.alternatives as unknown[]).length
+            : 0;
+          return {
+            executed: true,
+            foundMatches: false,
+            exhaustedShowMore: false,
+            recommendations: [],
+            failed: false,
+          };
+        };
+
+        // Deterministic generic continuation fast path ("show me food", "haan dikhao",
+        // "show options", "show them", "aur dikhao", "show more") — ZERO Gemini inference
+        // when structured conversation search preferences already exist!
+        if (
+          isContinuation &&
+          !fastPath &&
+          !pendingApproval &&
+          hasAnySearchPreference(activeSearchPreferences)
+        ) {
+          const outcome = await executeDeterministicSearchViaMcp(activeSearchPreferences, {
+            handleShowMore: isShowMore,
+            traceLabel: "Searching with your active preferences",
+          });
+          if (!outcome.failed) {
+            if (outcome.foundMatches) {
+              const msg = buildGroundedSearchFallback(outcome.recommendations);
               ttftMs = roundMs(startMono);
               emitStream("text_delta", { delta: msg });
               return await finishTurn({
                 assistantText: msg,
                 status: "completed",
-                usage: zeroUsage(totalToolCalls),
+                usage: zeroUsage(totalToolCalls, "continuation_fast_path"),
               });
             }
-
-            if (isShowMore && seenDishIds.size > 0) {
+            if (outcome.exhaustedShowMore) {
               const msg = isHinglish(message)
                 ? "Abhi ke liye saare matching options dikha diye gaye hain. Kya koi filter (jaise spice ya cuisine) badalna hai?"
                 : "I've already shown all matching options available right now. Would you like to relax a non-safety filter like spice level or cuisine?";
@@ -1145,14 +1267,9 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               return await finishTurn({
                 assistantText: msg,
                 status: "no_matches",
-                usage: zeroUsage(totalToolCalls),
+                usage: zeroUsage(totalToolCalls, "continuation_fast_path"),
               });
             }
-
-            searchZeroMatchesThisTurn = true;
-            searchAlternativesCountThisTurn = Array.isArray(sRes.structuredContent.alternatives)
-              ? (sRes.structuredContent.alternatives as unknown[]).length
-              : 0;
             const resolved = buildOutcomeAwareEmptyFallback({
               orderCreatedThisTurn: false,
               approvalRequiredThisTurn: false,
@@ -1174,14 +1291,59 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             return await finishTurn({
               assistantText: resolved.message,
               status: resolved.status,
-              usage: zeroUsage(totalToolCalls),
+              usage: zeroUsage(totalToolCalls, "continuation_fast_path"),
             });
-          } else {
-            toolExecutionFailures += 1;
-            emitTrace("tool_failed", "Search could not complete", {
-              tool: "search_restaurants",
-              status: "failed",
-              durationMs: sDur,
+          }
+        }
+
+        // High-confidence first-turn discovery fast path: bypasses Gemini ONLY when the
+        // entire request is completely and safely represented as structured search filters
+        // (zero unresolved modifiers, negations, conflicts, action verbs, or dish names).
+        if (
+          !fastPath &&
+          !pendingApproval &&
+          !isContinuation &&
+          highConfidenceAssessment.highConfidence &&
+          hasAnySearchPreference(highConfidenceSearchPrefs)
+        ) {
+          activeSearchPreferences = highConfidenceSearchPrefs;
+          seenDishIds.clear();
+          const outcome = await executeDeterministicSearchViaMcp(highConfidenceSearchPrefs, {
+            traceLabel: "Searching matching dishes directly",
+          });
+          if (!outcome.failed) {
+            if (outcome.foundMatches) {
+              const msg = buildGroundedSearchFallback(outcome.recommendations);
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "completed",
+                usage: zeroUsage(totalToolCalls, "high_confidence_search"),
+              });
+            }
+            const resolved = buildOutcomeAwareEmptyFallback({
+              orderCreatedThisTurn: false,
+              approvalRequiredThisTurn: false,
+              pendingApproval: null,
+              cartMutatedThisTurn: false,
+              cartState,
+              lastOrderId: nextLastOrderId,
+              searchedThisTurn: false,
+              searchExecutedThisTurn: true,
+              searchZeroMatchesThisTurn: true,
+              searchAlternativesCount: searchAlternativesCountThisTurn,
+              turnRecommendations: [],
+              activeSearchPreferences,
+              profileCity: profile.city,
+              isHinglishMessage: isHinglish(message),
+            });
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: resolved.message });
+            return await finishTurn({
+              assistantText: resolved.message,
+              status: resolved.status,
+              usage: zeroUsage(totalToolCalls, "high_confidence_search"),
             });
           }
         }
@@ -1213,6 +1375,15 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             inputSchema: jsonSchema<Record<string, unknown>>(exposedSchema),
             execute: async (rawArgs) => {
               const execSingle = async (): Promise<string> => {
+                if (turnFinalized || timeoutSignal.aborted || abortSignal?.aborted) {
+                  return JSON.stringify({
+                    error: {
+                      code: "TURN_ABORTED",
+                      message: "Turn already ended or timed out; ignoring late tool execution.",
+                    },
+                  });
+                }
+
                 if (totalToolCalls >= cfg.maxToolCalls) {
                   emitTrace("tool_failed", `Tool limit (${cfg.maxToolCalls}) reached`, {
                     tool: toolName,
@@ -1656,6 +1827,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             }
             if (pType === "abort") {
               sawAbort = true;
+              break;
+            }
+            if (timeoutSignal.aborted || abortSignal?.aborted) {
+              sawAbort = true;
+              break;
             }
             if (pType === "finish-step" || pType === "finish") {
               const fr = (part as { finishReason?: unknown }).finishReason;
@@ -1670,6 +1846,9 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               if (typeof rfr === "string") rawFinishReason = rfr;
             }
             if (pType === "text-delta") {
+              if (turnFinalized || sawAbort || timeoutSignal.aborted || abortSignal?.aborted) {
+                break;
+              }
               const delta =
                 (part as { text?: string; delta?: string }).text ??
                 (part as { delta?: string }).delta ??
@@ -1685,70 +1864,46 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             }
           }
 
+          // AI SDK v7 `fullStream` emits `{ type: "abort" }` instead of throwing on
+          // `AbortSignal.timeout()` / client disconnects. Throw into the unified catch
+          // handler so timeout/abort classification, diagnostics, and safe recovery run.
+          if (sawAbort || timeoutSignal.aborted || abortSignal?.aborted) {
+            const isClientAbort = Boolean(abortSignal?.aborted);
+            const abortErr = new Error(
+              isClientAbort
+                ? "The AI request was aborted before completion."
+                : "The AI assistant timed out waiting for the model provider.",
+            );
+            abortErr.name = isClientAbort ? "AbortError" : "TimeoutError";
+            throw abortErr;
+          }
+
           const finalUsage = await Promise.resolve(streamResult.totalUsage).catch(() => undefined);
           const steps = await Promise.resolve(streamResult.steps).catch(() => []);
           const effectiveStepCount = steps.length || modelStepIndex;
 
-          // If Gemini emitted empty output with 0 tool calls on a clear generic continuation
-          // ("show me food", "haan dikhao") with saved search preferences, execute search via MCP!
+          // If Gemini emitted empty output with 0 tool calls and the request can be
+          // safely represented (continuation or high-confidence search), recover via MCP!
+          let recoveredEmptyViaSearch = false;
           if (
             accumulatedText.trim().length === 0 &&
-            totalToolCalls === 0 &&
-            isContinuation &&
-            hasAnySearchPreference(activeSearchPreferences)
+            !searchExecutedThisTurn &&
+            !mutatedThisTurn &&
+            !pendingApproval &&
+            ((isContinuation && hasAnySearchPreference(activeSearchPreferences)) ||
+              (highConfidenceAssessment.highConfidence &&
+                hasAnySearchPreference(highConfidenceSearchPrefs)))
           ) {
-            const searchArgs = toSearchRestaurantsArgs(activeSearchPreferences, 6);
-            totalToolCalls += 1;
-            toolsCalledThisTurn.push("search_restaurants");
-            searchExecutedThisTurn = true;
-            const tFallback = performance.now();
-            emitTrace("tool_started", "Searching with your saved preferences", {
-              tool: "search_restaurants",
-              status: "started",
+            const recoveryPrefs =
+              highConfidenceAssessment.highConfidence &&
+              hasAnySearchPreference(highConfidenceSearchPrefs)
+                ? highConfidenceSearchPrefs
+                : activeSearchPreferences;
+            const outcome = await executeDeterministicSearchViaMcp(recoveryPrefs, {
+              handleShowMore: isShowMore,
+              traceLabel: "Searching with your saved preferences",
             });
-            const fbResult = await mcpSession.callTool("search_restaurants", searchArgs);
-            const fbDur = roundMs(tFallback);
-            toolCallDurationsMs.push({
-              tool: "search_restaurants",
-              durationMs: fbDur,
-              isError: fbResult.isError,
-            });
-            if (!fbResult.isError && fbResult.structuredContent) {
-              emitTrace(
-                "tool_completed",
-                summarizeToolSuccess("search_restaurants", fbResult.structuredContent),
-                { tool: "search_restaurants", status: "completed", durationMs: fbDur },
-              );
-              const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
-              const freshRecs = extractRecommendations(
-                "search_restaurants",
-                fbResult.structuredContent,
-              ).map((rec) => (appliedConstraints ? { ...rec, appliedConstraints } : rec));
-              recommendations = freshRecs;
-              turnRecommendations = freshRecs;
-              if (freshRecs.length > 0) {
-                searchedThisTurn = true;
-                searchZeroMatchesThisTurn = false;
-              } else {
-                searchZeroMatchesThisTurn = true;
-                searchAlternativesCountThisTurn = Array.isArray(
-                  fbResult.structuredContent.alternatives,
-                )
-                  ? (fbResult.structuredContent.alternatives as unknown[]).length
-                  : 0;
-              }
-              emitStream("recommendations", {
-                recommendations: freshRecs,
-                ...(appliedConstraints ? { appliedConstraints } : {}),
-              });
-            } else {
-              toolExecutionFailures += 1;
-              emitTrace("tool_failed", "Search could not complete", {
-                tool: "search_restaurants",
-                status: "failed",
-                durationMs: fbDur,
-              });
-            }
+            recoveredEmptyViaSearch = outcome.executed && !outcome.failed;
           }
 
           const usedGroundedResultFirst =
@@ -1759,6 +1914,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           let assistantText = accumulatedText.trim();
           let status: AgentChatResponse["status"];
           let responseSource: NonNullable<AgentChatResponse["usage"]["responseSource"]> = "llm";
+          let routingDecision: AgentRoutingDecision = "llm";
           let fallbackUsed = false;
 
           if (usedGroundedResultFirst) {
@@ -1767,6 +1923,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             emitStream("text_delta", { delta: assistantText });
             status = "completed";
             responseSource = "grounded_search";
+            routingDecision = "llm";
           } else if (assistantText.length === 0) {
             // Outcome-aware empty-output handling (NEVER returns generic "Done!")
             const resolved = buildOutcomeAwareEmptyFallback({
@@ -1788,6 +1945,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             assistantText = resolved.message;
             status = resolved.status;
             responseSource = resolved.responseSource;
+            routingDecision = recoveredEmptyViaSearch ? "empty_output_recovery" : "llm";
             fallbackUsed = resolved.fallbackUsed;
             if (ttftMs === null) ttftMs = roundMs(startMono);
             emitStream("text_delta", { delta: assistantText });
@@ -1834,6 +1992,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               }),
               fallbackUsed,
               responseSource,
+              routingDecision,
             },
             streamDiagnostics,
           });
@@ -1850,6 +2009,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             failedStep: modelStepIndex + 1,
             abortSource,
           });
+          const streamDiagnostics = buildStreamDiagnostics(modelStepIndex);
 
           if (mutatedThisTurn) {
             const recoveryMsg = orderCreatedThisTurn
@@ -1870,8 +2030,10 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 }),
                 fallbackUsed: true,
                 responseSource: "recovery_fallback",
+                routingDecision: "timeout_recovery",
               },
               errorDiagnostic: classified.diagnostic,
+              streamDiagnostics,
             });
           }
 
@@ -1889,9 +2051,94 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 }),
                 fallbackUsed: true,
                 responseSource: "timeout_fallback",
+                routingDecision: "timeout_recovery",
               },
               errorDiagnostic: classified.diagnostic,
+              streamDiagnostics,
             });
+          }
+
+          // Safe timeout/provider-failure search recovery ONLY when the request is
+          // completely represented (high-confidence search or continuation with active
+          // preferences), NO search/mutation ran yet, NO approval is pending, and the
+          // client did NOT disconnect. Never executes cart/order/cancel mutations!
+          const canSafelyRecoverSearch =
+            abortSource !== "client_abort" &&
+            !searchExecutedThisTurn &&
+            !mutatedThisTurn &&
+            !pendingApproval &&
+            mcpSession !== null &&
+            ((isContinuation && hasAnySearchPreference(activeSearchPreferences)) ||
+              (highConfidenceAssessment.highConfidence &&
+                hasAnySearchPreference(highConfidenceSearchPrefs)));
+
+          if (canSafelyRecoverSearch) {
+            const recoveryPrefs =
+              highConfidenceAssessment.highConfidence &&
+              hasAnySearchPreference(highConfidenceSearchPrefs)
+                ? highConfidenceSearchPrefs
+                : activeSearchPreferences;
+            const outcome = await executeDeterministicSearchViaMcp(recoveryPrefs, {
+              handleShowMore: isShowMore,
+              traceLabel: "Recovering matching options after provider timeout",
+            });
+            if (outcome.executed && !outcome.failed) {
+              if (outcome.foundMatches) {
+                const groundedSummary = buildGroundedSearchFallback(outcome.recommendations);
+                if (ttftMs === null) ttftMs = roundMs(startMono);
+                emitStream("text_delta", { delta: groundedSummary });
+                return await finishTurn({
+                  assistantText: groundedSummary,
+                  status: "recovered_with_results",
+                  usage: {
+                    ...normalizeAgentUsage({
+                      modelId: deps.modelId,
+                      toolCallCount: totalToolCalls,
+                      modelStepCount: modelStepIndex,
+                    }),
+                    fallbackUsed: true,
+                    responseSource: "timeout_fallback",
+                    routingDecision: "timeout_recovery",
+                  },
+                  errorDiagnostic: classified.diagnostic,
+                  streamDiagnostics: buildStreamDiagnostics(modelStepIndex),
+                });
+              }
+              const resolved = buildOutcomeAwareEmptyFallback({
+                orderCreatedThisTurn: false,
+                approvalRequiredThisTurn: false,
+                pendingApproval: null,
+                cartMutatedThisTurn: false,
+                cartState,
+                lastOrderId: nextLastOrderId,
+                searchedThisTurn: false,
+                searchExecutedThisTurn: true,
+                searchZeroMatchesThisTurn: true,
+                searchAlternativesCount: searchAlternativesCountThisTurn,
+                turnRecommendations: [],
+                activeSearchPreferences,
+                profileCity: profile.city,
+                isHinglishMessage: isHinglish(message),
+              });
+              if (ttftMs === null) ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: resolved.message });
+              return await finishTurn({
+                assistantText: resolved.message,
+                status: resolved.status,
+                usage: {
+                  ...normalizeAgentUsage({
+                    modelId: deps.modelId,
+                    toolCallCount: totalToolCalls,
+                    modelStepCount: modelStepIndex,
+                  }),
+                  fallbackUsed: true,
+                  responseSource: "timeout_fallback",
+                  routingDecision: "timeout_recovery",
+                },
+                errorDiagnostic: classified.diagnostic,
+                streamDiagnostics: buildStreamDiagnostics(modelStepIndex),
+              });
+            }
           }
 
           const isRate =
@@ -1904,12 +2151,16 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           return await finishTurn({
             assistantText: classified.message,
             status: isRate ? "rate_limited" : "provider_unavailable",
-            usage: normalizeAgentUsage({
-              modelId: deps.modelId,
-              toolCallCount: totalToolCalls,
-              modelStepCount: modelStepIndex,
-            }),
+            usage: {
+              ...normalizeAgentUsage({
+                modelId: deps.modelId,
+                toolCallCount: totalToolCalls,
+                modelStepCount: modelStepIndex,
+              }),
+              routingDecision: "llm",
+            },
             errorDiagnostic: classified.diagnostic,
+            streamDiagnostics,
             persist: abortSource !== "client_abort",
           });
         }

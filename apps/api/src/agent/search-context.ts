@@ -1,4 +1,10 @@
-import { DATASET_CUISINES, type DatasetCuisine, type UserDiet } from "@twiggy/shared";
+import {
+  DATASET_CUISINES,
+  normalizeAllergenTag,
+  normalizeAllergens,
+  type DatasetCuisine,
+  type UserDiet,
+} from "@twiggy/shared";
 
 /**
  * Conversation-scoped active search preferences stored separately from permanent
@@ -171,6 +177,208 @@ export function readStoredSearchPreferences(
   return out;
 }
 
+const CUISINE_MATCHERS: ReadonlyArray<{ cuisine: DatasetCuisine; pattern: RegExp }> = [
+  {
+    cuisine: "Healthy",
+    pattern:
+      /\b(?:healthy|good\s+for\s+health|health[- ]?conscious|light|gym|workout|clean\s+eating|low[- ]?oil|nutritious|diet\s+food|sehat)\b/gi,
+  },
+  { cuisine: "Biryani", pattern: /\bbiryani\b/gi },
+  {
+    cuisine: "South Indian",
+    pattern: /\b(?:south\s+indian|dosa|idli|vada|upma|uttapam)\b/gi,
+  },
+  {
+    cuisine: "North Indian",
+    pattern:
+      /\b(?:north\s+indian|paneer|dal\s+makhani|chole|paratha|rogan\s+josh|butter\s+chicken)\b/gi,
+  },
+  {
+    cuisine: "Chinese",
+    pattern: /\b(?:chinese|noodles|manchurian|fried\s+rice|schezwan|kung\s+pao)\b/gi,
+  },
+  {
+    cuisine: "Street Food",
+    pattern: /\b(?:street\s+food|chaat|pav\s+bhaji|pani\s+puri|bhel|vada\s+pav|dabeli)\b/gi,
+  },
+  { cuisine: "Seafood", pattern: /\b(?:seafood|fish|prawn|prawns|crab)\b/gi },
+  {
+    cuisine: "Desserts",
+    pattern:
+      /\b(?:dessert|desserts|sweet|sweets|gulab\s+jamun|rasmalai|brownie|custard|mithai)\b/gi,
+  },
+];
+
+// Explicit broad cuisine terms (safe for high-confidence routing because they map
+// directly to the official `cuisine` filter with zero dish-name ambiguity).
+const STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS: ReadonlyArray<{
+  cuisine: DatasetCuisine;
+  pattern: RegExp;
+}> = [
+  {
+    cuisine: "Healthy",
+    pattern: /\b(?:healthy|good\s+for\s+health|health[- ]?conscious|light|sehat)\b/gi,
+  },
+  { cuisine: "Biryani", pattern: /\bbiryani\b/gi },
+  { cuisine: "South Indian", pattern: /\bsouth\s+indian\b/gi },
+  { cuisine: "North Indian", pattern: /\bnorth\s+indian\b/gi },
+  { cuisine: "Chinese", pattern: /\bchinese\b/gi },
+  { cuisine: "Street Food", pattern: /\bstreet\s+food\b/gi },
+  { cuisine: "Seafood", pattern: /\bseafood\b/gi },
+  { cuisine: "Desserts", pattern: /\b(?:dessert|desserts)\b/gi },
+];
+
+const SPICE_MILD_PATTERN =
+  /\b(?:mild|less\s+spicy|not\s+spicy|no\s+spice|kam\s+teekha|kam\s+mirchi|halka)\b/gi;
+const SPICE_VERY_PATTERN = /\b(?:very\s+spicy|extra\s+spicy|bahut\s+teekha|super\s+spicy)\b/gi;
+const SPICE_MEDIUM_PATTERN = /\b(?:spicy|chatpata|chatpati|teekha|tikha|masaledar|masala)\b/gi;
+
+const DIET_JAIN_PATTERN = /\bjain\b/gi;
+const DIET_VEG_PATTERN = /\b(?:veg|vegetarian|shakahari)\b/gi;
+const DIET_NONVEG_PATTERN = /\b(?:non[- ]?veg|non[- ]?vegetarian)\b/gi;
+const DIET_EGG_PATTERN = /\b(?:eggetarian)\b/gi;
+
+const BUDGET_UNDER_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:under|below|less\s+than)\s*(?:₹|rs\.?|inr)?\s*(\d{1,6})(?:\s*(?:rupees?|rs\.?|inr))?\b/gi,
+  /\b(?:₹|rs\.?|inr)?\s*(\d{1,6})\s*(?:ke\s+andar|se\s+kam)\b/gi,
+];
+const BUDGET_AT_MOST_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:at\s+most|max|maximum|within|up\s+to|upto)\s*(?:₹|rs\.?|inr)?\s*(\d{1,6})(?:\s*(?:rupees?|rs\.?|inr))?\b/gi,
+];
+
+const ETA_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:in|under|within|less\s+than)\s*(\d{1,3})\s*(?:min|mins|minutes?)\b/gi,
+  /\b(\d{1,3})\s*(?:min|mins|minutes?)\s*(?:ke\s+andar|mein)\b/gi,
+];
+
+const KNOWN_ALLERGEN_PHRASE_PATTERNS: ReadonlyArray<{ rawTag: string; pattern: RegExp }> = [
+  {
+    rawTag: "peanut",
+    pattern:
+      /\b(?:no\s+peanuts?|peanut[- ]?free|without\s+peanuts?|no\s+groundnuts?|groundnut[- ]?free|without\s+groundnuts?|mungfali\s+nahi|allergic\s+to\s+peanuts?)\b/gi,
+  },
+  {
+    rawTag: "dairy",
+    pattern:
+      /\b(?:no\s+dairy|dairy[- ]?free|without\s+dairy|lactose[- ]?free|without\s+milk|no\s+milk|allergic\s+to\s+dairy|allergic\s+to\s+milk)\b/gi,
+  },
+  {
+    rawTag: "gluten",
+    pattern:
+      /\b(?:no\s+gluten|gluten[- ]?free|without\s+gluten|wheat[- ]?free|allergic\s+to\s+gluten)\b/gi,
+  },
+  {
+    rawTag: "egg",
+    pattern: /\b(?:no\s+eggs?|egg[- ]?free|without\s+eggs?|anda\s+nahi|allergic\s+to\s+eggs?)\b/gi,
+  },
+  {
+    rawTag: "tree_nut",
+    pattern:
+      /\b(?:no\s+tree[- ]?nuts?|no\s+nuts?|tree[- ]?nut[- ]?free|nut[- ]?free|without\s+tree[- ]?nuts?|without\s+nuts?|allergic\s+to\s+(?:tree[- ]?)?nuts?)\b/gi,
+  },
+  {
+    rawTag: "soy",
+    pattern:
+      /\b(?:no\s+soya?|soy[- ]?free|soya[- ]?free|without\s+soya?|allergic\s+to\s+soya?)\b/gi,
+  },
+  {
+    rawTag: "shellfish",
+    pattern:
+      /\b(?:no\s+shellfish|shellfish[- ]?free|without\s+shellfish|allergic\s+to\s+shellfish)\b/gi,
+  },
+  {
+    rawTag: "fish",
+    pattern: /\b(?:no\s+fish|fish[- ]?free|without\s+fish|machli\s+nahi|allergic\s+to\s+fish)\b/gi,
+  },
+];
+
+const UNSAFE_OR_ACTION_PATTERN =
+  /\b(?:compare|versus|vs\.?|difference|between|why|explain|better|cheaper|healthier|pair|combo|add|buy|cart|swap|replace|remove|delete|clear|preview|checkout|confirm|place|order|track|cancel|modify|change|update|revise|instead|budget|from|tell|auto[- ]?confirm|ignore|instructions?|forget|nevermind|reset)\b/i;
+
+const NEGATION_WORD_PATTERN =
+  /\b(?:no|not|without|don'?t|do\s+not|except|nahi|nhi|bina|avoid|allergic|allergy|free|mat)\b/i;
+
+const NEUTRAL_FILLER_WORDS = new Set([
+  "i",
+  "want",
+  "need",
+  "give",
+  "me",
+  "show",
+  "find",
+  "get",
+  "looking",
+  "for",
+  "something",
+  "some",
+  "food",
+  "dish",
+  "dishes",
+  "meal",
+  "meals",
+  "option",
+  "options",
+  "item",
+  "items",
+  "please",
+  "pls",
+  "can",
+  "you",
+  "would",
+  "like",
+  "to",
+  "have",
+  "eat",
+  "that",
+  "which",
+  "is",
+  "are",
+  "a",
+  "an",
+  "the",
+  "in",
+  "with",
+  "and",
+  "aur",
+  "kuch",
+  "mujhe",
+  "chahiye",
+  "dikhao",
+  "dikha",
+  "do",
+  "de",
+  "batao",
+  "khana",
+  "khane",
+  "ko",
+  "ka",
+  "ke",
+  "ki",
+  "hai",
+  "hain",
+  "thoda",
+  "am",
+  "im",
+]);
+
+const DIET_STRICTNESS_RANK: Readonly<Record<UserDiet, number>> = {
+  nonveg: 0,
+  eggetarian: 1,
+  veg: 2,
+  jain: 3,
+};
+
+function stripMatches(
+  input: string,
+  pattern: RegExp,
+): { stripped: string; matched: RegExpMatchArray[] } {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  const rx = new RegExp(pattern.source, flags);
+  const matched = [...input.matchAll(rx)];
+  const stripped = input.replace(rx, " ");
+  return { stripped, matched };
+}
+
 /**
  * Extracts structured, non-fabricated search intent from descriptive English
  * or Roman-script Hinglish user phrasing.
@@ -183,54 +391,62 @@ export function extractSearchPreferencesFromMessage(message: string): ActiveSear
   const prefs: ActiveSearchPreferences = {};
 
   // Explicit official cuisine categories
-  if (
-    /\b(healthy|good for health|health[- ]?conscious|light|gym|workout|clean eating|low[- ]?oil|nutritious|diet food|sehat)\b/.test(
-      lower,
-    )
-  ) {
-    prefs.cuisine = "Healthy";
-  } else if (/\bbiryani\b/.test(lower)) {
-    prefs.cuisine = "Biryani";
-  } else if (/\b(south indian|dosa|idli|vada|upma|uttapam)\b/.test(lower)) {
-    prefs.cuisine = "South Indian";
-  } else if (
-    /\b(north indian|paneer|dal makhani|chole|paratha|rogan josh|butter chicken)\b/.test(lower)
-  ) {
-    prefs.cuisine = "North Indian";
-  } else if (/\b(chinese|noodles|manchurian|fried rice|schezwan|kung pao)\b/.test(lower)) {
-    prefs.cuisine = "Chinese";
-  } else if (/\b(street food|chaat|pav bhaji|pani puri|bhel|vada pav|dabeli)\b/.test(lower)) {
-    prefs.cuisine = "Street Food";
-  } else if (/\b(seafood|fish|prawn|crab)\b/.test(lower)) {
-    prefs.cuisine = "Seafood";
-  } else if (/\b(dessert|sweet|gulab jamun|rasmalai|brownie|custard|mithai)\b/.test(lower)) {
-    prefs.cuisine = "Desserts";
+  for (const matcher of CUISINE_MATCHERS) {
+    const rx = new RegExp(matcher.pattern.source, "i");
+    if (rx.test(lower)) {
+      prefs.cuisine = matcher.cuisine;
+      break;
+    }
   }
 
   // Spice cues (English + Hinglish)
-  if (/\b(mild|less spicy|not spicy|no spice|kam teekha|kam mirchi|halka)\b/.test(lower)) {
+  if (new RegExp(SPICE_MILD_PATTERN.source, "i").test(lower)) {
     prefs.maxSpice = 2;
-  } else if (/\b(very spicy|extra spicy|bahut teekha|super spicy)\b/.test(lower)) {
+  } else if (new RegExp(SPICE_VERY_PATTERN.source, "i").test(lower)) {
     prefs.minSpice = 4;
-  } else if (/\b(spicy|chatpata|chatpati|teekha|tikha|masaledar|masala)\b/.test(lower)) {
+  } else if (new RegExp(SPICE_MEDIUM_PATTERN.source, "i").test(lower)) {
     prefs.minSpice = 3;
   }
 
   // Diet cues (never weakens permanent profile diet — server intersects!)
-  if (/\bjain\b/.test(lower)) {
+  if (new RegExp(DIET_JAIN_PATTERN.source, "i").test(lower)) {
     prefs.diet = "jain";
     prefs.jainFriendly = true;
-  } else if (/\b(veg|vegetarian|shakahari)\b/.test(lower) && !/\bnon[- ]?veg\b/.test(lower)) {
+  } else if (
+    new RegExp(DIET_VEG_PATTERN.source, "i").test(lower) &&
+    !new RegExp(DIET_NONVEG_PATTERN.source, "i").test(lower)
+  ) {
     prefs.diet = "veg";
   }
 
+  // ETA cues (extract before budget so "under 30 min" is never confused with budget)
+  let lowerWithoutEta = lower;
+  for (const pattern of ETA_PATTERNS) {
+    const res = stripMatches(lowerWithoutEta, pattern);
+    if (res.matched.length > 0 && prefs.maxEtaMinutes === undefined) {
+      const mins = Number(res.matched[0]![1]);
+      if (Number.isInteger(mins) && mins >= 5 && mins <= 180) {
+        prefs.maxEtaMinutes = mins;
+      }
+    }
+    lowerWithoutEta = res.stripped;
+  }
+
   // Budget cues (distinguish strict "under X" vs inclusive "at most X")
-  const underMatch =
-    lower.match(/\b(?:under|below|less than)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b/) ??
-    lower.match(/\b(\d{2,5})\s*(?:ke\s+andar|se\s+kam)\b/);
-  const atMostMatch = lower.match(
-    /\b(?:at most|max|maximum|within|up to|upto)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})\b/,
-  );
+  let underMatch: RegExpMatchArray | null = null;
+  for (const pattern of BUDGET_UNDER_PATTERNS) {
+    const res = stripMatches(lowerWithoutEta, pattern);
+    if (res.matched.length > 0 && !underMatch) {
+      underMatch = res.matched[0]!;
+    }
+  }
+  let atMostMatch: RegExpMatchArray | null = null;
+  for (const pattern of BUDGET_AT_MOST_PATTERNS) {
+    const res = stripMatches(lowerWithoutEta, pattern);
+    if (res.matched.length > 0 && !atMostMatch) {
+      atMostMatch = res.matched[0]!;
+    }
+  }
 
   if (underMatch) {
     const cap = Number(underMatch[1]);
@@ -248,48 +464,311 @@ export function extractSearchPreferencesFromMessage(message: string): ActiveSear
     }
   }
 
-  // ETA cues
-  const etaMatch =
-    lower.match(/\b(?:in|under|within|less than)\s*(\d{1,3})\s*(?:min|mins|minutes?)\b/) ??
-    lower.match(/\b(\d{1,3})\s*(?:min|mins|minutes?)\s*(?:ke\s+andar|mein)\b/);
-  if (etaMatch) {
-    const mins = Number(etaMatch[1]);
-    if (Number.isInteger(mins) && mins >= 5 && mins <= 180) {
-      prefs.maxEtaMinutes = mins;
+  // Explicit allergen additions (reusing canonical normalizer from @twiggy/shared)
+  const addedAllergens: string[] = [];
+  for (const entry of KNOWN_ALLERGEN_PHRASE_PATTERNS) {
+    const rx = new RegExp(entry.pattern.source, "i");
+    if (rx.test(lower)) {
+      addedAllergens.push(normalizeAllergenTag(entry.rawTag));
     }
   }
-
-  // Explicit allergen additions
-  const addedAllergens: string[] = [];
-  if (/\b(no peanut|peanut[- ]?free|without peanut|mungfali nahi)\b/.test(lower)) {
-    addedAllergens.push("peanut");
-  }
-  if (/\b(no dairy|dairy[- ]?free|without dairy|lactose[- ]?free)\b/.test(lower)) {
-    addedAllergens.push("dairy");
-  }
-  if (/\b(no gluten|gluten[- ]?free|without gluten)\b/.test(lower)) {
-    addedAllergens.push("gluten");
-  }
-  if (/\b(no egg|egg[- ]?free|without egg|anda nahi)\b/.test(lower)) {
-    addedAllergens.push("egg");
-  }
-  if (/\b(no nut|tree[- ]?nut[- ]?free|without nuts)\b/.test(lower)) {
-    addedAllergens.push("tree_nut");
-  }
-  if (/\b(no soy|soy[- ]?free|without soy)\b/.test(lower)) {
-    addedAllergens.push("soy");
-  }
-  if (/\b(no shellfish|shellfish[- ]?free)\b/.test(lower)) {
-    addedAllergens.push("shellfish");
-  }
-  if (/\b(no fish|fish[- ]?free|without fish|machli nahi)\b/.test(lower)) {
-    addedAllergens.push("fish");
-  }
   if (addedAllergens.length > 0) {
-    prefs.allergens = [...new Set(addedAllergens)];
+    prefs.allergens = normalizeAllergens(addedAllergens);
   }
 
   return prefs;
+}
+
+export type HighConfidenceRejectReason =
+  | "empty_or_too_long"
+  | "question_or_ambiguity"
+  | "action_or_complex_verb"
+  | "conflicting_diet"
+  | "diet_conflict_with_profile"
+  | "conflicting_spice"
+  | "multiple_cuisines"
+  | "conflicting_budget"
+  | "conflicting_eta"
+  | "invalid_bound"
+  | "unresolved_negation"
+  | "unresolved_tokens"
+  | "no_search_preferences";
+
+export interface HighConfidenceSearchAssessment {
+  highConfidence: boolean;
+  preferences: ActiveSearchPreferences;
+  reason?: HighConfidenceRejectReason;
+  residualTokens: string[];
+}
+
+/**
+ * Determines whether a first-turn food discovery message can be COMPLETELY and
+ * SAFELY represented as structured `search_restaurants` filters with ZERO Gemini
+ * inference, verified by span-stripping residual token inspection.
+ *
+ * Conservative by design: ANY unresolved modifier, negation, conflict, action verb,
+ * specific dish/restaurant name, or profile diet conflict returns `highConfidence: false`
+ * so Gemini handles semantic interpretation or asks one clarifying question.
+ */
+export function assessHighConfidenceSearchIntent(
+  message: string,
+  options?: { profileDiet?: UserDiet },
+): HighConfidenceSearchAssessment {
+  const cleaned = message.trim().replace(/\s+/g, " ");
+  if (!cleaned || cleaned.length > 140) {
+    return {
+      highConfidence: false,
+      preferences: {},
+      reason: "empty_or_too_long",
+      residualTokens: [],
+    };
+  }
+  if (cleaned.includes("?")) {
+    return {
+      highConfidence: false,
+      preferences: {},
+      reason: "question_or_ambiguity",
+      residualTokens: [],
+    };
+  }
+  if (UNSAFE_OR_ACTION_PATTERN.test(cleaned)) {
+    return {
+      highConfidence: false,
+      preferences: {},
+      reason: "action_or_complex_verb",
+      residualTokens: [],
+    };
+  }
+
+  let residual = cleaned.toLowerCase();
+  const prefs: ActiveSearchPreferences = {};
+
+  // 1. Allergens first (so "no peanuts" / "without dairy" are consumed before negation check)
+  const allergens: string[] = [];
+  for (const entry of KNOWN_ALLERGEN_PHRASE_PATTERNS) {
+    const res = stripMatches(residual, entry.pattern);
+    if (res.matched.length > 0) {
+      allergens.push(normalizeAllergenTag(entry.rawTag));
+      residual = res.stripped;
+    }
+  }
+  if (allergens.length > 0) {
+    prefs.allergens = normalizeAllergens(allergens);
+  }
+
+  // 2. ETA bounds (consume before budget so "under 30 minutes" is never parsed as INR 30)
+  const etaValues: number[] = [];
+  for (const pattern of ETA_PATTERNS) {
+    const res = stripMatches(residual, pattern);
+    for (const m of res.matched) {
+      etaValues.push(Number(m[1]));
+    }
+    residual = res.stripped;
+  }
+  if (etaValues.length > 1) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "conflicting_eta",
+      residualTokens: [],
+    };
+  }
+  if (etaValues.length === 1) {
+    const mins = etaValues[0]!;
+    if (!Number.isInteger(mins) || mins < 5 || mins > 180) {
+      return {
+        highConfidence: false,
+        preferences: prefs,
+        reason: "invalid_bound",
+        residualTokens: [],
+      };
+    }
+    prefs.maxEtaMinutes = mins;
+  }
+
+  // 3. Budget bounds
+  const budgetSpecs: Array<{ cap: number; strict: boolean }> = [];
+  for (const pattern of BUDGET_UNDER_PATTERNS) {
+    const res = stripMatches(residual, pattern);
+    for (const m of res.matched) {
+      budgetSpecs.push({ cap: Number(m[1]), strict: true });
+    }
+    residual = res.stripped;
+  }
+  for (const pattern of BUDGET_AT_MOST_PATTERNS) {
+    const res = stripMatches(residual, pattern);
+    for (const m of res.matched) {
+      budgetSpecs.push({ cap: Number(m[1]), strict: false });
+    }
+    residual = res.stripped;
+  }
+  if (budgetSpecs.length > 1) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "conflicting_budget",
+      residualTokens: [],
+    };
+  }
+  if (budgetSpecs.length === 1) {
+    const { cap, strict } = budgetSpecs[0]!;
+    if (!Number.isInteger(cap) || (strict ? cap <= 1 : cap < 1)) {
+      return {
+        highConfidence: false,
+        preferences: prefs,
+        reason: "invalid_bound",
+        residualTokens: [],
+      };
+    }
+    prefs.maxPriceInr = strict ? cap - 1 : cap;
+    prefs.maxTotalInr = cap;
+    prefs.strictMaxTotal = strict;
+  }
+
+  // 4. Spice bounds (check conflicts between mild vs spicy!)
+  const mildRes = stripMatches(residual, SPICE_MILD_PATTERN);
+  residual = mildRes.stripped;
+  const verySpicyRes = stripMatches(residual, SPICE_VERY_PATTERN);
+  residual = verySpicyRes.stripped;
+  const medSpicyRes = stripMatches(residual, SPICE_MEDIUM_PATTERN);
+  residual = medSpicyRes.stripped;
+
+  const hasMild = mildRes.matched.length > 0;
+  const hasVerySpicy = verySpicyRes.matched.length > 0;
+  const hasMedSpicy = medSpicyRes.matched.length > 0;
+  if (hasMild && (hasVerySpicy || hasMedSpicy)) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "conflicting_spice",
+      residualTokens: [],
+    };
+  }
+  if (hasMild) prefs.maxSpice = 2;
+  else if (hasVerySpicy) prefs.minSpice = 4;
+  else if (hasMedSpicy) prefs.minSpice = 3;
+
+  // 5. Diet (detect conflicts & stricter-profile conflicts so Gemini explains honestly)
+  const nonvegRes = stripMatches(residual, DIET_NONVEG_PATTERN);
+  residual = nonvegRes.stripped;
+  const eggRes = stripMatches(residual, DIET_EGG_PATTERN);
+  residual = eggRes.stripped;
+  const jainRes = stripMatches(residual, DIET_JAIN_PATTERN);
+  residual = jainRes.stripped;
+  const vegRes = stripMatches(residual, DIET_VEG_PATTERN);
+  residual = vegRes.stripped;
+
+  const hasNonveg = nonvegRes.matched.length > 0;
+  const hasEgg = eggRes.matched.length > 0;
+  const hasJain = jainRes.matched.length > 0;
+  const hasVeg = vegRes.matched.length > 0;
+
+  if ((hasNonveg || hasEgg) && (hasJain || hasVeg)) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "conflicting_diet",
+      residualTokens: [],
+    };
+  }
+  if (hasNonveg && hasEgg) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "conflicting_diet",
+      residualTokens: [],
+    };
+  }
+  if (hasJain) {
+    prefs.diet = "jain";
+    prefs.jainFriendly = true;
+  } else if (hasVeg) {
+    prefs.diet = "veg";
+  } else if (hasEgg) {
+    prefs.diet = "eggetarian";
+  } else if (hasNonveg) {
+    prefs.diet = "nonveg";
+  }
+
+  if (
+    prefs.diet &&
+    options?.profileDiet &&
+    DIET_STRICTNESS_RANK[prefs.diet] < DIET_STRICTNESS_RANK[options.profileDiet]
+  ) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "diet_conflict_with_profile",
+      residualTokens: [],
+    };
+  }
+
+  // 6. Strict official cuisines (reject multiple cuisines so ambiguity goes to Gemini)
+  const matchedCuisines = new Set<DatasetCuisine>();
+  for (const matcher of STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS) {
+    const res = stripMatches(residual, matcher.pattern);
+    if (res.matched.length > 0) {
+      matchedCuisines.add(matcher.cuisine);
+      residual = res.stripped;
+    }
+  }
+  if (matchedCuisines.size > 1) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "multiple_cuisines",
+      residualTokens: [],
+    };
+  }
+  if (matchedCuisines.size === 1) {
+    prefs.cuisine = [...matchedCuisines][0]!;
+  }
+
+  // 7. Reject ANY remaining negation/allergy keywords ("not healthy", "without onion", "allergic to sesame")
+  if (NEGATION_WORD_PATTERN.test(residual)) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "unresolved_negation",
+      residualTokens: residual
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean),
+    };
+  }
+
+  // 8. Check residual meaningful tokens after stripping strictly neutral fillers
+  const remainingTokens = residual
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => tok.length > 0 && !NEUTRAL_FILLER_WORDS.has(tok));
+
+  if (remainingTokens.length > 0) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "unresolved_tokens",
+      residualTokens: remainingTokens,
+    };
+  }
+
+  if (!hasAnySearchPreference(prefs)) {
+    return {
+      highConfidence: false,
+      preferences: prefs,
+      reason: "no_search_preferences",
+      residualTokens: [],
+    };
+  }
+
+  return {
+    highConfidence: true,
+    preferences: prefs,
+    residualTokens: [],
+  };
 }
 
 export function extractPreferencesFromToolArgs(

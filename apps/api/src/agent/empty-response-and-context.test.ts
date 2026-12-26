@@ -226,7 +226,7 @@ describe("outcome-aware empty model output handling (no generic Done! fallback)"
 
     const turn1 = await orch.chat({
       userId: "u1",
-      message: "i want something spicy which is good for health",
+      message: "i want something comforting and spicy which is good for health",
     });
     expect(turn1.status).toBe("clarification_needed");
     expect(turn1.message).not.toMatch(/Done!/i);

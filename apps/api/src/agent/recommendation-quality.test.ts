@@ -276,34 +276,34 @@ describe("recommendation quality, diversity & honest superlatives", () => {
       mcpClientFactory: async () => makeR057McpSession(calls),
     });
 
-    // Turn 1: 1 Gemini call -> search_restaurants + automatic get_menu enrichment -> all 4 diverse dishes!
+    // Turn 1: High-confidence search -> 0 Gemini calls, search_restaurants + automatic get_menu enrichment -> all 4 diverse dishes!
     const t1 = await orch.chat({
       userId: "u-delhi",
       message: "i want something spicy which is good for health",
     });
-    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(doStream).toHaveBeenCalledTimes(0);
     expect(calls.some((c) => c.name === "search_restaurants")).toBe(true);
     expect(calls.some((c) => c.name === "get_menu" && c.args.restaurant_id === "R057")).toBe(true);
-    expect(t1.usage.modelStepCount).toBe(1);
-    expect(t1.usage.responseSource).toBe("grounded_search");
+    expect(t1.usage.modelStepCount).toBe(0);
+    expect(t1.usage.responseSource).toBe("deterministic_fast_path");
+    expect(t1.usage.routingDecision).toBe("high_confidence_search");
     expect(t1.recommendations.map((r) => r.dishId)).toEqual(["D1416", "D1419", "D1401", "D1415"]);
     expect(t1.message).toContain("I found 4 matching dishes from Tadka Co 57.");
     expect(t1.message).toContain(
       "Among these options, the fastest is Paneer Tikka Salad (Special)",
     );
-    expect(t1.timings?.systemPromptBytes).toBeGreaterThan(0);
-    expect(t1.timings?.dynamicContextBytes).toBeGreaterThan(0);
     expect(t1.timings?.timeToFirstRecommendationMs).toBeGreaterThanOrEqual(0);
 
-    // Turn 2: "show me food" -> ZERO additional Gemini calls (deterministic fast path)!
+    // Turn 2: "show me food" -> ZERO additional Gemini calls (continuation fast path)!
     const t2 = await orch.chat({
       userId: "u-delhi",
       conversationId: t1.conversationId,
       message: "show me food",
     });
-    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(doStream).toHaveBeenCalledTimes(0);
     expect(t2.usage.modelStepCount).toBe(0);
     expect(t2.usage.responseSource).toBe("deterministic_fast_path");
+    expect(t2.usage.routingDecision).toBe("continuation_fast_path");
     expect(t2.recommendations.map((r) => r.dishId)).toEqual(["D1416", "D1419", "D1401", "D1415"]);
 
     // Turn 3: "show more" -> already saw all 4 eligible dishes, honestly reports exhaustion with 0 Gemini calls!
@@ -312,9 +312,10 @@ describe("recommendation quality, diversity & honest superlatives", () => {
       conversationId: t1.conversationId,
       message: "show more",
     });
-    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(doStream).toHaveBeenCalledTimes(0);
     expect(t3.usage.modelStepCount).toBe(0);
     expect(t3.usage.responseSource).toBe("deterministic_fast_path");
+    expect(t3.usage.routingDecision).toBe("continuation_fast_path");
     expect(t3.status).toBe("no_matches");
     expect(t3.message).toMatch(/already shown all matching options/i);
     expect(internalMcpAuth.activeCount()).toBe(0);

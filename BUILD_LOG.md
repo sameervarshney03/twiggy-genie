@@ -242,3 +242,22 @@ Chronological log of actual completed work and executed verification commands. O
 - **Controlled live Delhi check (`repro-delhi.ts`, `gemini-3.6-flash`, isolated Neon branch):**
   - Turn 1 (`"i want something spicy which is good for health"`): Gemini hit `60s` timeout (`totalMs: 60,931ms`, `timedOut: true`, non-LLM overhead `<800ms`, `systemPromptBytes: 1,720`, `dynamicContextBytes: 225`, `toolSchemaBytes: 5,396`); truthful `clarification_needed` recovery preserved `{ cuisine: "Healthy", minSpice: 3 }` with zero `"Done!"` fallback.
   - Turn 2 (`"show me food"`): **`1,878ms`** (down from **`44,698ms` — `-95.8%`**!), **`modelStepCount: 0`**, **`totalTokens: 0`**, `responseSource: "deterministic_fast_path"`, `timeToFirstRecommendationMs: 1,392ms`, returned all **4** diversified dishes (`D1416`, `D1419`, `D1401`, `D1415`) via `search_restaurants` (`260ms`) + `get_menu` (`301ms`).
+
+## 2026-12-26 (IST) — High-Confidence Search Routing, Abort Classification Fix & Eval Audit
+
+- **Root causes fixed:**
+  1. Unambiguous first-turn food discovery prompts (e.g. `"spicy veg under ₹300"`, `"healthy aur chatpata"`, `"i want something spicy which is good for health"`) previously spent `40–60s+` in Gemini free-tier inference even when every constraint could be extracted deterministically.
+  2. When `AbortSignal.timeout()` fired in AI SDK v7, `streamText().fullStream` emitted `{ type: "abort" }` and exited normally instead of entering `catch`, misclassifying timeouts as `empty_model_recovery` (`clarification_needed`) instead of `PROVIDER_TIMEOUT` / `recovered_with_results`.
+- **Changes implemented (zero DB changes, zero new MCP tools, zero guardrail weakening):**
+  - `apps/api/src/agent/search-context.ts`: Added span-stripping residual-token validator `assessHighConfidenceSearchIntent()` reusing `normalizeAllergenTag` / `normalizeAllergens` from `@twiggy/shared`. Rejects ANY unresolved modifier, negation (`not healthy`, `without onion`, `allergic to sesame`), conflict (diet/spice/budget/ETA/multiple cuisines), action/comparison verb, explicit dish/restaurant name, `?`, invalid bound, or stricter permanent profile diet conflict.
+  - `apps/api/src/agent/agent-schemas.ts`: Added optional `routingDecision` enum (`deterministic_fast_path`, `high_confidence_search`, `continuation_fast_path`, `llm`, `timeout_recovery`, `empty_output_recovery`) on `agentUsageSchema`.
+  - `apps/api/src/agent/agent-orchestrator.ts`: Extracted shared `executeDeterministicSearchViaMcp()` (reused by high-confidence search, continuation fast path, empty-output recovery, and timeout recovery — zero duplicate MCP searches, zero mutations). Fixed `{ type: "abort" }` to break and throw `TimeoutError` / `AbortError` into the unified `catch` handler, and added `turnFinalized` + abort guards to ignore late text deltas and tool executions.
+  - Added `apps/api/src/agent/high-confidence-routing.test.ts` (8 tests) and updated `agent-unit.test.ts`, `empty-response-and-context.test.ts`, `recommendation-quality.test.ts`, and `tests/e2e/twiggy-genie.spec.ts`.
+- **Isolated Neon DB + live HTTP `/mcp` benchmark (`0` Gemini calls, `0` tokens):**
+  - `spicy veg under ₹300` (Bengaluru): `2,795ms` (`ttfrMs: 2,177ms`, 5 dishes / 3 rest.)
+  - `vegetarian food within 30 minutes without peanuts` (Bengaluru): `2,095ms` (`ttfrMs: 1,457ms`, 5 dishes / 3 rest.)
+  - `healthy aur chatpata` (Delhi): `2,711ms` (`ttfrMs: 1,751ms`, 4 dishes / `R057` via `search_restaurants` + `get_menu`)
+  - `Jain food under 400` (Mumbai): `2,000ms` (`ttfrMs: 1,420ms`, 5 dishes / 4 rest.)
+  - `show me Chinese food` (Hyderabad, `veg`): `2,441ms` (`no_matches`, 5 safer alternatives)
+  - `i want something spicy which is good for health` (Delhi): `2,452ms` (`ttfrMs: 1,745ms`, 4 dishes / `R057` via `search_restaurants` + `get_menu`)
+- **Eval readiness audit (`evals/` + `data/raw/intents.json`):** `evals/` contains only `README.md` (no automated runner yet). Official `data/raw/intents.json` holds `40` entries (`13` unique texts across `6` cities and `3` diets: `veg` 22, `nonveg` 12, `jain` 6).
