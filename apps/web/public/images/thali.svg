@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Vegetarian thali illustration">
+  <rect width="400" height="300" fill="#F7EFE7"/>
+  <circle cx="200" cy="156" r="108" fill="#E4D7C7"/>
+  <circle cx="200" cy="150" r="102" fill="#FFFFFF"/>
+  <circle cx="152" cy="118" r="26" fill="#E59C3C"/>
+  <circle cx="212" cy="108" r="26" fill="#D95326"/>
+  <circle cx="258" cy="148" r="24" fill="#6BA057"/>
+  <circle cx="144" cy="178" r="24" fill="#F2EDE4"/>
+  <circle cx="206" cy="182" r="34" fill="#F8F3EA" stroke="#E4D7C7" stroke-width="2"/>
+  <ellipse cx="242" cy="204" rx="22" ry="14" fill="#E7C27D"/>
+</svg>

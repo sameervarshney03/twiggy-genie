@@ -44,6 +44,16 @@ interface ConversationSummaryDto {
     | "AWAITING_ORDER_APPROVAL"
     | "AWAITING_ADDITIONAL_APPROVAL"
     | "ORDER_PLACED";
+  pendingApproval?: {
+    round: 1 | 2;
+    totalInr: number;
+    expiresAt: string;
+    cartVersion: number;
+    requiresHighValueConfirmation: boolean;
+    requiresDefaultBudgetConfirmation: boolean;
+    reasons: string[];
+    requiredNextAction: string;
+  } | null;
   lastOrderId: string | null;
   turnNumber: number;
   version: number;
@@ -59,6 +69,8 @@ interface ConversationSummaryDto {
   - Request: `{ message: string, conversationId?: string, clientMessageId?: string }`
   - Response (`200`, or `429` rate limited, `502` provider unavailable):
     `{ conversationId, message, status, recommendations, trace, cart, pendingApproval, approvalState, lastOrderId, usage, latencyMs, timings?, errorDiagnostic? }`
+  - Status values include `"completed"`, `"recovered_after_model_error"`, and **`"recovered_with_results"`** (emitted with `usage.fallbackUsed: true` when a verified catalogue search succeeded before a later model step timed out or errored — recommendation cards remain intact and receive a deterministic grounded summary).
+  - Enriched recommendation items include `restaurantId`, `restaurantName`, `dishId?`, `dishName?`, `priceInr?`, `rating?`, `etaMinutes?`, `spiceLevel?`, `vegType?`, `jainFriendly?`, `declaredAllergens?`, `withinDefaultBudget?`, `cuisine?`, `isOpen?`.
 
 ## 5. Streaming Agent Chat (SSE over `POST`)
 

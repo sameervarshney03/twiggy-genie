@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 import type { ProfileService } from "../auth/profile-service.js";
 import { parseEnv } from "../config/env.js";
-import { createAgentOrchestrator } from "./agent-orchestrator.js";
+import { createAgentOrchestrator, isSimpleSearchRequest } from "./agent-orchestrator.js";
 import { agentChatRequestSchema } from "./agent-schemas.js";
 import {
   detectDeterministicFastPath,
@@ -395,7 +395,7 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
 
     const res = await orch.chat({
       userId: "user-1",
-      message: "Spicy veg food under 300",
+      message: "Compare spicy veg food under 300",
       clientMessageId: "msg-1",
       onEvent: (evt) => streamedEvents.push(evt),
     });
@@ -589,7 +589,284 @@ describe("Phase 4B/4C AgentOrchestrator (real streamText + MockLanguageModelV4)"
 
     const res = await orch.chat({ userId: "u1", message: "Add D2114" });
     expect(res.status).toBe("recovered_after_model_error");
+    expect(res.usage.fallbackUsed).toBe(true);
     expect(internalMcpAuth.activeCount()).toBe(0);
+  });
+
+  it("recovers with grounded deterministic summary when search succeeded before step-2 timeout", async () => {
+    const internalMcpAuth = createInternalMcpAuthService();
+    const mock = makeMockMcpSession(async (name) => {
+      if (name === "view_cart") {
+        return {
+          isError: false,
+          text: "",
+          structuredContent: { cartVersion: 1, itemCount: 0, totalInr: 0, activeConstraints: {} },
+        };
+      }
+      return {
+        isError: false,
+        text: "",
+        structuredContent: {
+          city: "Bengaluru",
+          pagination: { total: 2 },
+          results: [
+            {
+              id: "R085",
+              name: "Sweet Corner 85",
+              cuisine: "South Indian",
+              rating: 4.7,
+              isOpen: true,
+              sampleMatchingDishes: [
+                {
+                  id: "D2114",
+                  name: "Mysore Masala Dosa",
+                  vegType: "veg",
+                  spiceLevel: 4,
+                  priceInr: 272,
+                  rating: 4.7,
+                  eta: { etaMinutes: 19 },
+                  declaredAllergens: [],
+                },
+              ],
+            },
+            {
+              id: "R073",
+              name: "Tadka Cafe 73",
+              cuisine: "North Indian",
+              rating: 4.6,
+              isOpen: true,
+              sampleMatchingDishes: [
+                {
+                  id: "D1815",
+                  name: "Kadai Paneer",
+                  vegType: "veg",
+                  spiceLevel: 4,
+                  priceInr: 280,
+                  rating: 4.6,
+                  eta: { etaMinutes: 27 },
+                  declaredAllergens: ["dairy"],
+                },
+              ],
+            },
+          ],
+          noMatch: null,
+          alternatives: [],
+        },
+      };
+    });
+
+    let step = 0;
+    const timeoutOnStep2 = new MockLanguageModelV4({
+      doStream: async () => {
+        step += 1;
+        if (step === 1) {
+          return makeToolCallStream([{ toolName: "search_restaurants", args: { maxTotal: 300 } }]);
+        }
+        const err = new Error("Request timed out");
+        err.name = "TimeoutError";
+        throw err;
+      },
+    });
+
+    const orch = createAgentOrchestrator({
+      getModel: () => timeoutOnStep2,
+      modelId: "mock-gemini",
+      mcpUrl: "http://127.0.0.1:4000/mcp",
+      internalMcpAuth,
+      profileService: makeProfileServiceStub(),
+      conversationRepo: createInMemoryConversationStore(),
+      mcpClientFactory: async () => mock.session,
+    });
+
+    const events: SseEventEnvelope[] = [];
+    const res = await orch.chat({
+      userId: "u1",
+      message: "Compare spicy veg under 300",
+      onEvent: (e) => events.push(e),
+    });
+
+    expect(res.status).toBe("recovered_with_results");
+    expect(res.usage.fallbackUsed).toBe(true);
+    expect(res.usage.responseSource).toBe("timeout_fallback");
+    expect(res.recommendations).toHaveLength(2);
+    expect(res.recommendations[0]?.appliedConstraints).toEqual({ maxTotalInr: 300 });
+    expect(res.message).toContain("Mysore Masala Dosa");
+    expect(res.message).toContain("₹272");
+    expect(res.message).toContain("19 min");
+    expect(events.some((e) => e.event === "recommendations")).toBe(true);
+    expect(events.some((e) => e.event === "text_delta")).toBe(true);
+    expect(internalMcpAuth.activeCount()).toBe(0);
+  });
+
+  it("completes straightforward search in ONE model step (result-first) and skips step-2 LLM call", async () => {
+    expect(isSimpleSearchRequest("Spicy veg under ₹300")).toBe(true);
+    expect(isSimpleSearchRequest("Compare top two biryani options")).toBe(false);
+    expect(isSimpleSearchRequest("Add paneer butter masala to my cart")).toBe(false);
+    expect(isSimpleSearchRequest("Swap the dosa for something less spicy")).toBe(false);
+
+    const internalMcpAuth = createInternalMcpAuthService();
+    const mock = makeMockMcpSession(async (name) => {
+      if (name === "view_cart") {
+        return {
+          isError: false,
+          text: "{}",
+          structuredContent: { cartVersion: 1, itemCount: 0, totalInr: 0, items: [] },
+        };
+      }
+      return {
+        isError: false,
+        text: "{}",
+        structuredContent: {
+          pagination: { total: 1 },
+          results: [
+            {
+              id: "R085",
+              name: "Sweet Corner 85",
+              cuisine: "South Indian",
+              rating: 4.7,
+              isOpen: true,
+              sampleMatchingDishes: [
+                {
+                  id: "D2114",
+                  name: "Mysore Masala Dosa",
+                  vegType: "veg",
+                  spiceLevel: 4,
+                  priceInr: 272,
+                  rating: 4.7,
+                  eta: { etaMinutes: 19 },
+                  declaredAllergens: ["dairy"],
+                },
+              ],
+            },
+          ],
+          noMatch: null,
+          alternatives: [],
+        },
+      };
+    });
+
+    let callCount = 0;
+    const singleStepModel = new MockLanguageModelV4({
+      doStream: async () => {
+        callCount += 1;
+        return makeToolCallStream([
+          {
+            toolName: "search_restaurants",
+            args: { maxPrice: 299, maxTotal: 300, strictMaxTotal: true, minSpice: 3 },
+          },
+        ]);
+      },
+    });
+
+    const orch = createAgentOrchestrator({
+      getModel: () => singleStepModel,
+      modelId: "mock-gemini",
+      mcpUrl: "http://127.0.0.1:4000/mcp",
+      internalMcpAuth,
+      profileService: makeProfileServiceStub(),
+      conversationRepo: createInMemoryConversationStore(),
+      mcpClientFactory: async () => mock.session,
+    });
+
+    const res = await orch.chat({
+      userId: "u1",
+      message: "Spicy veg under ₹300",
+    });
+
+    expect(callCount).toBe(1);
+    expect(res.status).toBe("completed");
+    expect(res.usage.modelStepCount).toBe(1);
+    expect(res.usage.fallbackUsed).toBe(false);
+    expect(res.usage.responseSource).toBe("grounded_search");
+    expect(res.recommendations).toHaveLength(1);
+    expect(res.recommendations[0]?.appliedConstraints).toEqual({
+      maxPriceInr: 299,
+      maxTotalInr: 300,
+      strictMaxTotal: true,
+      minSpice: 3,
+    });
+    expect(res.message).toContain("Mysore Masala Dosa");
+    expect(internalMcpAuth.activeCount()).toBe(0);
+  });
+
+  it("never reuses stale prior-turn recommendations on a later failed turn without search", async () => {
+    const internalMcpAuth = createInternalMcpAuthService();
+    const convRepo = createInMemoryConversationStore();
+    const mock = makeMockMcpSession(async (name) => {
+      if (name === "view_cart") {
+        return {
+          isError: false,
+          text: "{}",
+          structuredContent: { cartVersion: 1, itemCount: 0, totalInr: 0, items: [] },
+        };
+      }
+      return {
+        isError: false,
+        text: "{}",
+        structuredContent: {
+          pagination: { total: 1 },
+          results: [
+            {
+              id: "R085",
+              name: "Sweet Corner 85",
+              cuisine: "South Indian",
+              rating: 4.7,
+              isOpen: true,
+              sampleMatchingDishes: [
+                {
+                  id: "D2114",
+                  name: "Mysore Masala Dosa",
+                  vegType: "veg",
+                  spiceLevel: 4,
+                  priceInr: 272,
+                  rating: 4.7,
+                  eta: { etaMinutes: 19 },
+                  declaredAllergens: ["dairy"],
+                },
+              ],
+            },
+          ],
+          noMatch: null,
+          alternatives: [],
+        },
+      };
+    });
+
+    let turn = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        if (turn === 0) {
+          turn = 1;
+          return makeToolCallStream([
+            { toolName: "search_restaurants", args: { maxTotal: 300, strictMaxTotal: true } },
+          ]);
+        }
+        const err = new Error("Request timed out");
+        err.name = "TimeoutError";
+        throw err;
+      },
+    });
+
+    const orch = createAgentOrchestrator({
+      getModel: () => model,
+      modelId: "mock-gemini",
+      mcpUrl: "http://127.0.0.1:4000/mcp",
+      internalMcpAuth,
+      profileService: makeProfileServiceStub(),
+      conversationRepo: convRepo,
+      mcpClientFactory: async () => mock.session,
+    });
+
+    const first = await orch.chat({ userId: "u1", message: "Spicy veg under ₹300" });
+    expect(first.status).toBe("completed");
+    expect(first.recommendations).toHaveLength(1);
+
+    const second = await orch.chat({
+      userId: "u1",
+      conversationId: first.conversationId,
+      message: "Show me something completely different",
+    });
+    expect(second.status).toBe("provider_unavailable");
   });
 
   it("enforces HTTP auth on POST /api/agent/chat/stream and conversation APIs", async () => {

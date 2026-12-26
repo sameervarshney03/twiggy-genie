@@ -34,6 +34,16 @@ export const agentToolTraceItemSchema = z.object({
 });
 export type AgentToolTraceItem = z.infer<typeof agentToolTraceItemSchema>;
 
+export const agentResponseSourceSchema = z.enum([
+  "llm",
+  "grounded_search",
+  "deterministic_fast_path",
+  "timeout_fallback",
+  "recovery_fallback",
+  "empty_model_recovery",
+]);
+export type AgentResponseSource = z.infer<typeof agentResponseSourceSchema>;
+
 export const agentUsageSchema = z.object({
   modelId: z.string(),
   inputTokens: z.number().int().nonnegative().nullable(),
@@ -42,6 +52,8 @@ export const agentUsageSchema = z.object({
   totalTokens: z.number().int().nonnegative().nullable(),
   toolCallCount: z.number().int().nonnegative(),
   modelStepCount: z.number().int().nonnegative(),
+  fallbackUsed: z.boolean().optional(),
+  responseSource: agentResponseSourceSchema.optional(),
   costStatus: z.enum(["unavailable"]),
   costNote: z.string(),
 });
@@ -65,17 +77,29 @@ export const agentRecommendationSchema = z.object({
   dishId: z.string().optional(),
   dishName: z.string().optional(),
   priceInr: z.number().int().nonnegative().optional(),
+  rating: z.number().min(1).max(5).optional(),
   etaMinutes: z.number().int().nonnegative().optional(),
   spiceLevel: z.number().int().min(0).max(5).optional(),
   vegType: z.string().optional(),
+  jainFriendly: z.boolean().optional(),
+  declaredAllergens: z.array(z.string()).optional(),
+  withinDefaultBudget: z.boolean().optional(),
+  cuisine: z.string().optional(),
+  isOpen: z.boolean().optional(),
+  appliedConstraints: z.record(z.unknown()).optional(),
 });
 export type AgentRecommendation = z.infer<typeof agentRecommendationSchema>;
 
 export const agentChatResponseStatusSchema = z.enum([
   "completed",
+  "no_matches",
+  "cart_updated",
+  "order_created",
   "approval_required",
   "clarification_needed",
+  "empty_response",
   "recovered_after_model_error",
+  "recovered_with_results",
   "rate_limited",
   "provider_unavailable",
 ]);
@@ -100,6 +124,11 @@ export const agentTimingsSchema = z.object({
   totalMs: z.number().nonnegative(),
   ttfeMs: z.number().nonnegative().optional(),
   ttftMs: z.number().nonnegative().nullable().optional(),
+  providerPrepMs: z.number().nonnegative().optional(),
+  systemPromptBytes: z.number().int().nonnegative().optional(),
+  dynamicContextBytes: z.number().int().nonnegative().optional(),
+  toolSchemaBytes: z.number().int().nonnegative().optional(),
+  timeToFirstRecommendationMs: z.number().nonnegative().nullable().optional(),
 });
 export type AgentTimings = z.infer<typeof agentTimingsSchema>;
 
@@ -116,6 +145,25 @@ export const providerDiagnosticSchema = z.object({
   sanitizedDetail: z.string().nullable(),
 });
 export type ProviderDiagnostic = z.infer<typeof providerDiagnosticSchema>;
+
+export const streamDiagnosticsSchema = z.object({
+  finishReason: z.string().nullable(),
+  rawFinishReason: z.string().nullable(),
+  modelStepCount: z.number().int().nonnegative(),
+  modelGenerationCount: z.number().int().nonnegative(),
+  toolCallCount: z.number().int().nonnegative(),
+  toolNames: z.array(z.string()),
+  toolValidationFailures: z.number().int().nonnegative(),
+  toolExecutionFailures: z.number().int().nonnegative(),
+  textDeltaCount: z.number().int().nonnegative(),
+  accumulatedTextLength: z.number().int().nonnegative(),
+  currentTurnRecommendationCount: z.number().int().nonnegative(),
+  maxOutputTokens: z.number().int().nonnegative(),
+  aborted: z.boolean(),
+  timedOut: z.boolean(),
+  unhandledStreamPartTypes: z.array(z.string()),
+});
+export type StreamDiagnostics = z.infer<typeof streamDiagnosticsSchema>;
 
 export const agentChatResponseSchema = z.object({
   conversationId: z.string().uuid(),
@@ -139,6 +187,7 @@ export const agentChatResponseSchema = z.object({
   latencyMs: z.number().int().nonnegative(),
   timings: agentTimingsSchema.optional(),
   errorDiagnostic: providerDiagnosticSchema.optional(),
+  streamDiagnostics: streamDiagnosticsSchema.optional(),
 });
 export type AgentChatResponse = z.infer<typeof agentChatResponseSchema>;
 

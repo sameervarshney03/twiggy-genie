@@ -34,6 +34,21 @@ import {
   normalizeAgentUsage,
   type GeminiThinkingLevel,
 } from "./provider.js";
+import {
+  diversifyRecommendations,
+  extractPreferencesFromToolArgs,
+  extractSearchPreferencesFromMessage,
+  formatSearchPreferencesSummary,
+  hasAnySearchPreference,
+  isExplicitTopicReset,
+  isGenericContinuationMessage,
+  isShowMoreMessage,
+  mergeSearchPreferences,
+  readSeenDishIds,
+  readStoredSearchPreferences,
+  toSearchRestaurantsArgs,
+  type ActiveSearchPreferences,
+} from "./search-context.js";
 
 export interface AgentOrchestratorDeps {
   getModel: () => LanguageModel;
@@ -84,56 +99,203 @@ function toPublicPendingApproval(
   };
 }
 
+function mapDishRecordToRecommendation(
+  rest: Record<string, unknown>,
+  dish: Record<string, unknown>,
+): AgentRecommendation {
+  return {
+    restaurantId: String(rest.id ?? ""),
+    restaurantName: String(rest.name ?? ""),
+    dishId: String(dish.id ?? ""),
+    dishName: String(dish.name ?? ""),
+    priceInr: typeof dish.priceInr === "number" ? dish.priceInr : undefined,
+    rating:
+      typeof dish.rating === "number"
+        ? dish.rating
+        : typeof rest.rating === "number"
+          ? rest.rating
+          : undefined,
+    etaMinutes:
+      typeof (dish.eta as { etaMinutes?: number } | undefined)?.etaMinutes === "number"
+        ? (dish.eta as { etaMinutes: number }).etaMinutes
+        : undefined,
+    spiceLevel: typeof dish.spiceLevel === "number" ? dish.spiceLevel : undefined,
+    vegType: typeof dish.vegType === "string" ? dish.vegType : undefined,
+    jainFriendly: typeof dish.jainFriendly === "boolean" ? dish.jainFriendly : undefined,
+    declaredAllergens: Array.isArray(dish.declaredAllergens)
+      ? dish.declaredAllergens.map(String)
+      : undefined,
+    withinDefaultBudget:
+      typeof (dish.budget as { withinDefaultBudget?: boolean } | undefined)?.withinDefaultBudget ===
+      "boolean"
+        ? (dish.budget as { withinDefaultBudget: boolean }).withinDefaultBudget
+        : undefined,
+    cuisine: typeof rest.cuisine === "string" ? rest.cuisine : undefined,
+    isOpen: typeof rest.isOpen === "boolean" ? rest.isOpen : undefined,
+  };
+}
+
 function extractRecommendations(
   toolName: McpToolName,
   structured: Record<string, unknown> | null,
+  options?: { diversify?: boolean; maxCount?: number; excludeDishIds?: ReadonlySet<string> },
 ): AgentRecommendation[] {
   if (!structured) return [];
-  const recs: AgentRecommendation[] = [];
+  const raw: AgentRecommendation[] = [];
 
   if (toolName === "search_restaurants" && Array.isArray(structured.results)) {
-    for (const r of structured.results.slice(0, 5)) {
-      const rest = r as Record<string, unknown>;
+    const restaurants = structured.results as Array<Record<string, unknown>>;
+    // When few restaurants match, include ALL sampleMatchingDishes (not just dishes[0])
+    // so diverse eligible dishes from the same restaurant are never silently discarded.
+    const dishesPerRestaurant = restaurants.length <= 2 ? 10 : 2;
+    for (const rest of restaurants.slice(0, 10)) {
       const dishes = Array.isArray(rest.sampleMatchingDishes)
         ? (rest.sampleMatchingDishes as Array<Record<string, unknown>>)
         : [];
-      const topDish = dishes[0];
-      recs.push({
-        restaurantId: String(rest.id ?? ""),
-        restaurantName: String(rest.name ?? ""),
-        dishId: topDish ? String(topDish.id ?? "") : undefined,
-        dishName: topDish ? String(topDish.name ?? "") : undefined,
-        priceInr: typeof topDish?.priceInr === "number" ? topDish.priceInr : undefined,
-        etaMinutes:
-          typeof (topDish?.eta as { etaMinutes?: number } | undefined)?.etaMinutes === "number"
-            ? (topDish?.eta as { etaMinutes: number }).etaMinutes
-            : undefined,
-        spiceLevel: typeof topDish?.spiceLevel === "number" ? topDish.spiceLevel : undefined,
-        vegType: typeof topDish?.vegType === "string" ? topDish.vegType : undefined,
-      });
+      if (dishes.length === 0) {
+        raw.push({
+          restaurantId: String(rest.id ?? ""),
+          restaurantName: String(rest.name ?? ""),
+          rating: typeof rest.rating === "number" ? rest.rating : undefined,
+          cuisine: typeof rest.cuisine === "string" ? rest.cuisine : undefined,
+          isOpen: typeof rest.isOpen === "boolean" ? rest.isOpen : undefined,
+        });
+        continue;
+      }
+      for (const dish of dishes.slice(0, dishesPerRestaurant)) {
+        raw.push(mapDishRecordToRecommendation(rest, dish));
+      }
     }
   } else if (toolName === "get_menu" && Array.isArray(structured.items)) {
     const rest = (structured.restaurant ?? {}) as Record<string, unknown>;
-    for (const d of structured.items.slice(0, 5)) {
-      const dish = d as Record<string, unknown>;
-      if (dish.orderable === false) continue;
-      recs.push({
-        restaurantId: String(rest.id ?? ""),
-        restaurantName: String(rest.name ?? ""),
-        dishId: String(dish.id ?? ""),
-        dishName: String(dish.name ?? ""),
-        priceInr: typeof dish.priceInr === "number" ? dish.priceInr : undefined,
-        etaMinutes:
-          typeof (dish.eta as { etaMinutes?: number } | undefined)?.etaMinutes === "number"
-            ? (dish.eta as { etaMinutes: number }).etaMinutes
-            : undefined,
-        spiceLevel: typeof dish.spiceLevel === "number" ? dish.spiceLevel : undefined,
-        vegType: typeof dish.vegType === "string" ? dish.vegType : undefined,
-      });
+    for (const d of (structured.items as Array<Record<string, unknown>>).slice(0, 20)) {
+      if (d.orderable === false) continue;
+      raw.push(mapDishRecordToRecommendation(rest, d));
     }
   }
 
-  return recs;
+  if (options?.diversify === false) {
+    return raw.slice(0, options.maxCount ?? 5);
+  }
+  return diversifyRecommendations(raw, options?.maxCount ?? 5, options?.excludeDishIds);
+}
+
+const MENU_FILTER_KEYS = [
+  "diet",
+  "allergens",
+  "jainFriendly",
+  "minRating",
+  "minPrice",
+  "maxPrice",
+  "maxTotal",
+  "strictMaxTotal",
+  "maxEtaMinutes",
+  "minSpice",
+  "maxSpice",
+  "quantity",
+] as const;
+
+function buildMenuArgsFromSearchArgs(
+  restaurantId: string,
+  searchArgs: Record<string, unknown>,
+): Record<string, unknown> {
+  const menuArgs: Record<string, unknown> = { restaurant_id: restaurantId, limit: 20 };
+  for (const key of MENU_FILTER_KEYS) {
+    if (searchArgs[key] !== undefined) {
+      menuArgs[key] = searchArgs[key];
+    }
+  }
+  return menuArgs;
+}
+
+const COMPLEX_SEARCH_REQUEST_PATTERN =
+  /\b(compare|versus|vs\.?|difference|between|why|explain|which is better|better than|cheaper than|healthier|pair with|combo idea|add|order|buy|cart|swap|replace|remove|delete|clear|preview|checkout|confirm|place|track|cancel|modify|change my|update|revise|instead|budget to|tell me about)\b/i;
+
+/**
+ * Determines whether a natural-language request is a straightforward food discovery
+ * search safe to complete in ONE Gemini inference step once MCP returns verified
+ * structured recommendations (eliminating the redundant 10-15s step-2 prose call).
+ *
+ * Complex comparisons, explanations, cart edits, ordering, and tracking requests
+ * ALWAYS proceed to Gemini for multi-step reasoning.
+ */
+export function isSimpleSearchRequest(message: string): boolean {
+  const normalized = message.trim();
+  if (!normalized || normalized.length > 140) return false;
+  if (COMPLEX_SEARCH_REQUEST_PATTERN.test(normalized)) return false;
+  return true;
+}
+
+function extractConstraintPatchFromSearchArgs(
+  args: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const patch: Record<string, unknown> = {};
+  if (typeof args.diet === "string") patch.requestedDiet = args.diet;
+  if (Array.isArray(args.allergens) && args.allergens.length > 0) {
+    patch.requestedAllergens = args.allergens.map(String);
+  }
+  if (typeof args.maxPrice === "number") patch.maxPriceInr = args.maxPrice;
+  if (typeof args.maxTotal === "number") patch.maxTotalInr = args.maxTotal;
+  if (typeof args.strictMaxTotal === "boolean") patch.strictMaxTotal = args.strictMaxTotal;
+  if (typeof args.maxEtaMinutes === "number") patch.maxEtaMinutes = args.maxEtaMinutes;
+  if (typeof args.minSpice === "number") patch.minSpice = args.minSpice;
+  if (typeof args.maxSpice === "number") patch.maxSpice = args.maxSpice;
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+/**
+ * Evidence-based deterministic fallback when valid structured recommendations
+ * arrived from MCP before a final Gemini summary call timed out or failed,
+ * or to complete a straightforward search turn without a redundant second LLM call.
+ * Never invents prices, ETAs, ratings, or dishes.
+ */
+export function buildGroundedSearchFallback(recommendations: AgentRecommendation[]): string {
+  if (recommendations.length === 0) {
+    return "I could not find any matching dishes right now.";
+  }
+
+  // Single recommendation: concise factual sentence with ZERO superlative claims.
+  if (recommendations.length === 1) {
+    const only = recommendations[0]!;
+    const dishLabel = only.dishName ?? only.restaurantName;
+    const pricePart = typeof only.priceInr === "number" ? ` for ₹${only.priceInr}` : "";
+    const etaPart =
+      typeof only.etaMinutes === "number"
+        ? `, with an estimated delivery time of ${only.etaMinutes} minutes`
+        : "";
+    return `I found ${dishLabel} at ${only.restaurantName}${pricePart}${etaPart}.`;
+  }
+
+  // Multiple recommendations: distinguish dish count from restaurant count and qualify superlatives strictly.
+  const distinctRestaurantIds = new Set(recommendations.map((r) => r.restaurantId));
+  const countPhrase =
+    distinctRestaurantIds.size === 1
+      ? `I found ${recommendations.length} matching dishes from ${recommendations[0]!.restaurantName}.`
+      : `I found ${recommendations.length} matching dishes across ${distinctRestaurantIds.size} restaurants.`;
+
+  const withEta = recommendations.filter(
+    (r) => typeof r.etaMinutes === "number" && r.dishName && typeof r.priceInr === "number",
+  );
+  if (withEta.length >= 2) {
+    const minEta = Math.min(...withEta.map((r) => r.etaMinutes!));
+    const maxEta = Math.max(...withEta.map((r) => r.etaMinutes!));
+    const fastest = withEta.find((r) => r.etaMinutes === minEta)!;
+    if (minEta < maxEta) {
+      return `${countPhrase} Among these options, the fastest is ${fastest.dishName} at ₹${fastest.priceInr} (~${fastest.etaMinutes} min).`;
+    }
+  }
+
+  const withPrice = recommendations.filter((r) => r.dishName && typeof r.priceInr === "number");
+  if (withPrice.length >= 2) {
+    const minPrice = Math.min(...withPrice.map((r) => r.priceInr!));
+    const maxPrice = Math.max(...withPrice.map((r) => r.priceInr!));
+    const lowest = withPrice.find((r) => r.priceInr === minPrice)!;
+    if (minPrice < maxPrice) {
+      return `${countPhrase} Among these options, the lowest-priced is ${lowest.dishName} at ₹${lowest.priceInr}.`;
+    }
+  }
+
+  return countPhrase;
 }
 
 function summarizeToolStart(toolName: McpToolName, args: Record<string, unknown>): string {
@@ -237,6 +399,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       let mcpConnectMs = 0;
       let mcpToolDiscoveryMs = 0;
       let initialCartFetchMs = 0;
+      let providerPrepMs = 0;
+      let systemPromptBytes = 0;
+      let dynamicContextBytes = 0;
+      let toolSchemaBytes = 0;
+      let timeToFirstRecommendationMs: number | null = null;
       let cleanupMs = 0;
       let ttfeMs: number | undefined;
       let ttftMs: number | null = null;
@@ -289,6 +456,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
         totalMs: roundMs(startMono),
         ttfeMs,
         ttftMs,
+        providerPrepMs,
+        systemPromptBytes,
+        dynamicContextBytes,
+        toolSchemaBytes,
+        timeToFirstRecommendationMs,
       });
 
       // 1. Validate profile completeness
@@ -380,7 +552,17 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
 
       let mcpSession: Awaited<ReturnType<McpClientFactory>> | null = null;
       let totalToolCalls = 0;
+      const toolsCalledThisTurn: McpToolName[] = [];
+      const modelToolsCalledThisTurn: McpToolName[] = [];
+      let searchedThisTurn = false;
+      let searchExecutedThisTurn = false;
+      let searchZeroMatchesThisTurn = false;
+      let searchAlternativesCountThisTurn = 0;
+      let toolValidationFailures = 0;
+      let toolExecutionFailures = 0;
+      let turnRecommendations: AgentRecommendation[] = [];
       let mutatedThisTurn = false;
+      let cartMutatedThisTurn = false;
       let orderCreatedThisTurn = false;
       let approvalRequiredThisTurn = false;
       let placeOrderAlreadyAttempted = false;
@@ -389,6 +571,24 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
       let pendingApproval: StoredPendingApproval | null = conv.pendingApproval;
       let nextApprovalState: ApprovalState = conv.approvalState;
       let nextLastOrderId: string | null = conv.lastOrderId;
+
+      // Load and merge conversation-scoped structured search preferences
+      // (separate from permanent user profile; NEVER derived from conversation title).
+      const storedSearchPrefs = readStoredSearchPreferences(conv.activeContext);
+      const priorSeenDishIds = readSeenDishIds(conv.activeContext);
+      const isTopicReset = isExplicitTopicReset(message);
+      const isContinuation = isGenericContinuationMessage(message);
+      const isShowMore = isShowMoreMessage(message);
+      const messageSearchPrefs = isContinuation ? {} : extractSearchPreferencesFromMessage(message);
+      let activeSearchPreferences: ActiveSearchPreferences = isContinuation
+        ? storedSearchPrefs
+        : isTopicReset || hasAnySearchPreference(messageSearchPrefs)
+          ? mergeSearchPreferences(storedSearchPrefs, messageSearchPrefs, {
+              topicReset: isTopicReset,
+            })
+          : storedSearchPrefs;
+      const seenDishIds = new Set<string>(isTopicReset ? [] : priorSeenDishIds);
+
       const seenCallSignatures = new Map<string, { result: string; isError: boolean }>();
 
       let mutationQueue: Promise<unknown> = Promise.resolve();
@@ -403,6 +603,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
         status: AgentChatResponse["status"];
         usage: AgentChatResponse["usage"];
         errorDiagnostic?: AgentChatResponse["errorDiagnostic"];
+        streamDiagnostics?: AgentChatResponse["streamDiagnostics"];
         persist?: boolean;
       }): Promise<AgentChatResponse> => {
         const tClean = performance.now();
@@ -413,6 +614,11 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
 
         const publicApproval = toPublicPendingApproval(pendingApproval);
         const timings = buildTimings();
+        const nextActiveContext: Record<string, unknown> = {
+          ...(conv.activeContext ?? {}),
+          searchPreferences: activeSearchPreferences,
+          seenDishIds: [...seenDishIds].slice(-100),
+        };
 
         if (params.persist !== false) {
           await deps.conversationRepo.commitTurn({
@@ -431,22 +637,38 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               approvalState: nextApprovalState,
               lastOrderId: nextLastOrderId,
               usage: params.usage,
+              ...(params.streamDiagnostics ? { streamDiagnostics: params.streamDiagnostics } : {}),
             },
             nextApprovalState,
             nextPendingApproval: pendingApproval,
             nextRecommendations: recommendations,
             nextLastOrderId,
+            nextActiveContext,
             turnNumber: currentTurnNumber,
           });
           lease = null;
         }
 
         emitStream("usage", params.usage as unknown as Record<string, unknown>);
-        emitTrace("response_completed", `Turn finished (${params.status})`, {
+        const completedTrace: AgentToolTraceItem = {
+          event: "response_completed",
+          summary: `Turn finished (${params.status})`,
           status:
-            params.status === "rate_limited" || params.status === "provider_unavailable"
+            params.status === "rate_limited" ||
+            params.status === "provider_unavailable" ||
+            params.status === "empty_response"
               ? "failed"
               : "info",
+          timestamp: now().toISOString(),
+        };
+        trace.push(completedTrace);
+        emitStream("response_completed", {
+          ...(completedTrace as unknown as Record<string, unknown>),
+          turnStatus: params.status,
+          fallbackUsed: Boolean(params.usage.fallbackUsed),
+          pendingApproval: publicApproval,
+          lastOrderId: nextLastOrderId,
+          approvalState: nextApprovalState,
         });
 
         return {
@@ -463,6 +685,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           latencyMs: roundMs(startMono),
           timings,
           ...(params.errorDiagnostic ? { errorDiagnostic: params.errorDiagnostic } : {}),
+          ...(params.streamDiagnostics ? { streamDiagnostics: params.streamDiagnostics } : {}),
         };
       };
 
@@ -513,13 +736,15 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           lastRecommendationsCount: conv.lastRecommendations.length,
         });
 
-        const zeroUsage = (toolCalls: number) =>
-          normalizeAgentUsage({
+        const zeroUsage = (toolCalls: number) => ({
+          ...normalizeAgentUsage({
             modelId: "deterministic-fast-path",
             usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
             toolCallCount: toolCalls,
             modelStepCount: 0,
-          });
+          }),
+          responseSource: "deterministic_fast_path" as const,
+        });
 
         if (fastPath?.kind === "APPROVE_PENDING" && pendingApproval) {
           totalToolCalls = 1;
@@ -747,7 +972,222 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           });
         }
 
+        // Reusable deterministic MCP enrichment: when `search_restaurants` returns
+        // only 1-2 restaurants with more eligible dishes than `sampleMatchingDishes`,
+        // fetch their filtered menus directly via existing `get_menu` MCP tool (zero extra
+        // tool names, zero second Gemini inference) and diversify by base dish family.
+        const enrichSearchRecommendations = async (
+          searchArgs: Record<string, unknown>,
+          structured: Record<string, unknown> | null,
+          opts?: { excludeDishIds?: ReadonlySet<string> },
+        ): Promise<AgentRecommendation[]> => {
+          if (!structured) return [];
+          const results = Array.isArray(structured.results)
+            ? (structured.results as Array<Record<string, unknown>>)
+            : [];
+          const candidates: AgentRecommendation[] = extractRecommendations(
+            "search_restaurants",
+            structured,
+            { diversify: false, maxCount: 30, excludeDishIds: opts?.excludeDishIds },
+          );
+
+          if (results.length > 0 && results.length <= 2) {
+            for (const rest of results) {
+              const restId = typeof rest.id === "string" ? rest.id : "";
+              const matchingCount =
+                typeof rest.matchingDishCount === "number" ? rest.matchingDishCount : 0;
+              const sampleLen = Array.isArray(rest.sampleMatchingDishes)
+                ? rest.sampleMatchingDishes.length
+                : 0;
+              if (!restId || matchingCount <= sampleLen) continue;
+
+              const menuArgs = buildMenuArgsFromSearchArgs(restId, searchArgs);
+              totalToolCalls += 1;
+              toolsCalledThisTurn.push("get_menu");
+              const tMenu = performance.now();
+              emitTrace("tool_started", `Checking full menu at ${String(rest.name ?? restId)}`, {
+                tool: "get_menu",
+                status: "started",
+              });
+              const menuRes = await mcpSession!.callTool("get_menu", menuArgs);
+              const mDur = roundMs(tMenu);
+              toolCallDurationsMs.push({
+                tool: "get_menu",
+                durationMs: mDur,
+                isError: menuRes.isError,
+              });
+              if (!menuRes.isError && menuRes.structuredContent) {
+                emitTrace(
+                  "tool_completed",
+                  summarizeToolSuccess("get_menu", menuRes.structuredContent),
+                  {
+                    tool: "get_menu",
+                    status: "completed",
+                    durationMs: mDur,
+                  },
+                );
+                const menuRecs = extractRecommendations("get_menu", menuRes.structuredContent, {
+                  diversify: false,
+                  maxCount: 30,
+                  excludeDishIds: opts?.excludeDishIds,
+                });
+                candidates.push(...menuRecs);
+              } else {
+                toolExecutionFailures += 1;
+                emitTrace("tool_failed", `Could not fetch menu for ${restId}`, {
+                  tool: "get_menu",
+                  status: "failed",
+                  durationMs: mDur,
+                });
+              }
+            }
+          }
+
+          const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
+          const diversified = diversifyRecommendations(candidates, 5, opts?.excludeDishIds).map(
+            (rec) => (appliedConstraints ? { ...rec, appliedConstraints } : rec),
+          );
+          return diversified;
+        };
+
+        // Deterministic generic continuation fast path ("show me food", "haan dikhao",
+        // "show options", "show them", "aur dikhao", "show more") — ZERO Gemini inference
+        // when structured conversation search preferences already exist!
+        if (
+          isContinuation &&
+          !fastPath &&
+          !pendingApproval &&
+          hasAnySearchPreference(activeSearchPreferences)
+        ) {
+          const searchArgs = toSearchRestaurantsArgs(activeSearchPreferences, 6);
+          const excludeIds = isShowMore ? seenDishIds : undefined;
+          totalToolCalls += 1;
+          toolsCalledThisTurn.push("search_restaurants");
+          searchExecutedThisTurn = true;
+          const tSearch = performance.now();
+          emitTrace("tool_started", "Searching with your active preferences", {
+            tool: "search_restaurants",
+            status: "started",
+          });
+          const sRes = await mcpSession.callTool("search_restaurants", searchArgs);
+          const sDur = roundMs(tSearch);
+          toolCallDurationsMs.push({
+            tool: "search_restaurants",
+            durationMs: sDur,
+            isError: sRes.isError,
+          });
+
+          if (!sRes.isError && sRes.structuredContent) {
+            emitTrace(
+              "tool_completed",
+              summarizeToolSuccess("search_restaurants", sRes.structuredContent),
+              { tool: "search_restaurants", status: "completed", durationMs: sDur },
+            );
+
+            // If "show more" hit zero unseen items on page 1, check offset pagination if available.
+            let freshRecs = await enrichSearchRecommendations(searchArgs, sRes.structuredContent, {
+              excludeDishIds: excludeIds,
+            });
+            const hasMorePages = Boolean(
+              (sRes.structuredContent.pagination as { hasMore?: boolean } | undefined)?.hasMore,
+            );
+            if (isShowMore && freshRecs.length === 0 && hasMorePages) {
+              const pagedArgs = { ...searchArgs, offset: seenDishIds.size };
+              totalToolCalls += 1;
+              toolsCalledThisTurn.push("search_restaurants");
+              const tPage = performance.now();
+              const pRes = await mcpSession.callTool("search_restaurants", pagedArgs);
+              const pDur = roundMs(tPage);
+              toolCallDurationsMs.push({
+                tool: "search_restaurants",
+                durationMs: pDur,
+                isError: pRes.isError,
+              });
+              if (!pRes.isError && pRes.structuredContent) {
+                freshRecs = await enrichSearchRecommendations(pagedArgs, pRes.structuredContent, {
+                  excludeDishIds: excludeIds,
+                });
+              }
+            }
+
+            if (freshRecs.length > 0) {
+              for (const r of freshRecs) {
+                if (r.dishId) seenDishIds.add(r.dishId);
+              }
+              recommendations = freshRecs;
+              turnRecommendations = freshRecs;
+              searchedThisTurn = true;
+              searchZeroMatchesThisTurn = false;
+              if (timeToFirstRecommendationMs === null) {
+                timeToFirstRecommendationMs = roundMs(startMono);
+              }
+              const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
+              emitStream("recommendations", {
+                recommendations: freshRecs,
+                ...(appliedConstraints ? { appliedConstraints } : {}),
+              });
+              const msg = buildGroundedSearchFallback(freshRecs);
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "completed",
+                usage: zeroUsage(totalToolCalls),
+              });
+            }
+
+            if (isShowMore && seenDishIds.size > 0) {
+              const msg = isHinglish(message)
+                ? "Abhi ke liye saare matching options dikha diye gaye hain. Kya koi filter (jaise spice ya cuisine) badalna hai?"
+                : "I've already shown all matching options available right now. Would you like to relax a non-safety filter like spice level or cuisine?";
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "no_matches",
+                usage: zeroUsage(totalToolCalls),
+              });
+            }
+
+            searchZeroMatchesThisTurn = true;
+            searchAlternativesCountThisTurn = Array.isArray(sRes.structuredContent.alternatives)
+              ? (sRes.structuredContent.alternatives as unknown[]).length
+              : 0;
+            const resolved = buildOutcomeAwareEmptyFallback({
+              orderCreatedThisTurn: false,
+              approvalRequiredThisTurn: false,
+              pendingApproval: null,
+              cartMutatedThisTurn: false,
+              cartState,
+              lastOrderId: nextLastOrderId,
+              searchedThisTurn: false,
+              searchExecutedThisTurn: true,
+              searchZeroMatchesThisTurn: true,
+              searchAlternativesCount: searchAlternativesCountThisTurn,
+              turnRecommendations: [],
+              activeSearchPreferences,
+              profileCity: profile.city,
+              isHinglishMessage: isHinglish(message),
+            });
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: resolved.message });
+            return await finishTurn({
+              assistantText: resolved.message,
+              status: resolved.status,
+              usage: zeroUsage(totalToolCalls),
+            });
+          } else {
+            toolExecutionFailures += 1;
+            emitTrace("tool_failed", "Search could not complete", {
+              tool: "search_restaurants",
+              status: "failed",
+              durationMs: sDur,
+            });
+          }
+        }
+
         // Standard LLM orchestration path (uses real AI SDK `streamText()`!)
+        const tPrepStart = performance.now();
         const canAttemptPlaceOrder =
           hasValidPendingApproval &&
           !hasAutoConfirmBypassAttempt(message) &&
@@ -813,6 +1253,34 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 }
 
                 let finalArgs: Record<string, unknown> = { ...(rawArgs ?? {}) };
+
+                // Preserve active structured search preferences on generic continuations
+                // ("show me food", "haan dikhao", "aur dikhao") without overriding explicit args.
+                if (
+                  toolName === "search_restaurants" &&
+                  isContinuation &&
+                  hasAnySearchPreference(activeSearchPreferences)
+                ) {
+                  const fallbackArgs = toSearchRestaurantsArgs(activeSearchPreferences, 6);
+                  for (const [k, v] of Object.entries(fallbackArgs)) {
+                    if (finalArgs[k] === undefined) {
+                      finalArgs[k] = v;
+                    }
+                  }
+                }
+
+                // Track explicit search preferences coming from tool arguments cleanly.
+                if (toolName === "search_restaurants") {
+                  const toolPrefs = extractPreferencesFromToolArgs(finalArgs);
+                  if (hasAnySearchPreference(toolPrefs)) {
+                    activeSearchPreferences = mergeSearchPreferences(
+                      activeSearchPreferences,
+                      toolPrefs,
+                      { topicReset: isTopicReset },
+                    );
+                  }
+                }
+
                 if (toolName === "place_order") {
                   if (
                     !canAttemptPlaceOrder ||
@@ -842,6 +1310,8 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 }
 
                 totalToolCalls += 1;
+                toolsCalledThisTurn.push(toolName);
+                modelToolsCalledThisTurn.push(toolName);
                 const tStart = performance.now();
                 emitTrace("tool_started", summarizeToolStart(toolName, finalArgs), {
                   tool: toolName,
@@ -857,6 +1327,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 });
 
                 if (result.isError) {
+                  toolExecutionFailures += 1;
                   emitTrace(
                     "tool_failed",
                     `${toolName} failed (${result.errorCode ?? "TOOL_ERROR"})`,
@@ -877,12 +1348,46 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 });
 
                 if (toolName === "search_restaurants" || toolName === "get_menu") {
-                  recommendations = extractRecommendations(toolName, result.structuredContent);
-                  emitStream("recommendations", { recommendations });
+                  searchExecutedThisTurn = true;
+                  const appliedConstraints =
+                    toolName === "search_restaurants"
+                      ? extractConstraintPatchFromSearchArgs(finalArgs)
+                      : undefined;
+                  const freshRecs =
+                    toolName === "search_restaurants"
+                      ? await enrichSearchRecommendations(finalArgs, result.structuredContent)
+                      : extractRecommendations("get_menu", result.structuredContent, {
+                          diversify: true,
+                          maxCount: 5,
+                        });
+                  for (const rec of freshRecs) {
+                    if (rec.dishId) seenDishIds.add(rec.dishId);
+                  }
+                  recommendations = freshRecs;
+                  turnRecommendations = freshRecs;
+                  if (freshRecs.length > 0) {
+                    searchedThisTurn = true;
+                    searchZeroMatchesThisTurn = false;
+                    if (timeToFirstRecommendationMs === null) {
+                      timeToFirstRecommendationMs = roundMs(startMono);
+                    }
+                  } else {
+                    searchZeroMatchesThisTurn = true;
+                    searchAlternativesCountThisTurn = Array.isArray(
+                      result.structuredContent?.alternatives,
+                    )
+                      ? (result.structuredContent!.alternatives as unknown[]).length
+                      : 0;
+                  }
+                  emitStream("recommendations", {
+                    recommendations: freshRecs,
+                    ...(appliedConstraints ? { appliedConstraints } : {}),
+                  });
                 } else if (toolName === "add_to_cart" || toolName === "view_cart") {
                   cartState = result.structuredContent;
                   if (toolName === "add_to_cart") {
                     mutatedThisTurn = true;
+                    cartMutatedThisTurn = true;
                     pendingApproval = null;
                     nextApprovalState = "IDLE";
                     emitTrace("cart_updated", summary, { tool: toolName, status: "info" });
@@ -1022,6 +1527,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               }
             : null,
           lastRecommendations: conv.lastRecommendations,
+          activeSearchPreferences,
           lastOrderId: conv.lastOrderId,
           approvalState: nextApprovalState,
           pendingApproval: toPublicPendingApproval(pendingApproval),
@@ -1034,8 +1540,87 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           : timeoutSignal;
 
         const providerOptions = buildGeminiProviderOptions(deps.thinkingLevel ?? "minimal");
+        systemPromptBytes = Buffer.byteLength(TWIGGY_GENIE_SYSTEM_PROMPT, "utf8");
+        dynamicContextBytes = Buffer.byteLength(dynamicContext, "utf8");
+        toolSchemaBytes = Buffer.byteLength(
+          JSON.stringify(
+            mcpSession.tools
+              .filter((t) => t.name !== "place_order" || canAttemptPlaceOrder)
+              .map((t) => ({
+                name: t.name,
+                description: t.description,
+                inputSchema:
+                  t.name === "place_order" ? { type: "object", properties: {} } : t.inputSchema,
+              })),
+          ),
+          "utf8",
+        );
+        providerPrepMs = roundMs(tPrepStart);
         let lastStepStart = performance.now();
         let accumulatedText = "";
+        let textDeltaCount = 0;
+        let finishReason: string | null = null;
+        let rawFinishReason: string | null = null;
+        let sawAbort = false;
+        const unhandledParts = new Set<string>();
+        const KNOWN_STREAM_PART_TYPES = new Set([
+          "start",
+          "start-step",
+          "finish-step",
+          "finish",
+          "text-start",
+          "text-delta",
+          "text-end",
+          "reasoning-start",
+          "reasoning-delta",
+          "reasoning-end",
+          "tool-call",
+          "tool-input-start",
+          "tool-input-delta",
+          "tool-input-end",
+          "tool-result",
+          "tool-error",
+          "error",
+          "abort",
+        ]);
+        let stoppedResultFirst = false;
+
+        const shouldStopResultFirst = () => {
+          if (
+            searchedThisTurn &&
+            turnRecommendations.length > 0 &&
+            !mutatedThisTurn &&
+            !approvalRequiredThisTurn &&
+            !orderCreatedThisTurn &&
+            modelToolsCalledThisTurn.length === 1 &&
+            modelToolsCalledThisTurn[0] === "search_restaurants" &&
+            isSimpleSearchRequest(message)
+          ) {
+            stoppedResultFirst = true;
+            return true;
+          }
+          return false;
+        };
+
+        const buildStreamDiagnostics = (
+          stepCount: number,
+        ): AgentChatResponse["streamDiagnostics"] => ({
+          finishReason,
+          rawFinishReason,
+          modelStepCount: stepCount,
+          modelGenerationCount: stepCount,
+          toolCallCount: totalToolCalls,
+          toolNames: [...toolsCalledThisTurn],
+          toolValidationFailures,
+          toolExecutionFailures,
+          textDeltaCount,
+          accumulatedTextLength: accumulatedText.length,
+          currentTurnRecommendationCount: turnRecommendations.length,
+          maxOutputTokens: cfg.maxOutputTokens,
+          aborted: sawAbort || Boolean(abortSignal?.aborted),
+          timedOut: timeoutSignal.aborted,
+          unhandledStreamPartTypes: [...unhandledParts].slice(0, 10),
+        });
 
         emitStream("agent_status", { status: "thinking" });
 
@@ -1046,7 +1631,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             messages: [...conv.recentMessages, { role: "user", content: message }],
             tools: toolSet,
             providerOptions,
-            stopWhen: isStepCount(cfg.maxSteps),
+            stopWhen: [isStepCount(cfg.maxSteps), shouldStopResultFirst],
             maxOutputTokens: cfg.maxOutputTokens,
             maxRetries: 0,
             abortSignal: combinedSignal,
@@ -1059,10 +1644,32 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           });
 
           for await (const part of streamResult.fullStream) {
-            if (part.type === "error") {
+            const pType = (part as { type: string }).type;
+            if (!KNOWN_STREAM_PART_TYPES.has(pType)) {
+              unhandledParts.add(pType);
+            }
+            if (pType === "error") {
               throw (part as { error: unknown }).error;
             }
-            if (part.type === "text-delta") {
+            if (pType === "tool-error") {
+              toolValidationFailures += 1;
+            }
+            if (pType === "abort") {
+              sawAbort = true;
+            }
+            if (pType === "finish-step" || pType === "finish") {
+              const fr = (part as { finishReason?: unknown }).finishReason;
+              if (typeof fr === "string") {
+                finishReason = fr;
+              } else if (fr && typeof fr === "object") {
+                const frObj = fr as { unified?: string; raw?: string };
+                if (typeof frObj.unified === "string") finishReason = frObj.unified;
+                if (typeof frObj.raw === "string") rawFinishReason = frObj.raw;
+              }
+              const rfr = (part as { rawFinishReason?: unknown }).rawFinishReason;
+              if (typeof rfr === "string") rawFinishReason = rfr;
+            }
+            if (pType === "text-delta") {
               const delta =
                 (part as { text?: string; delta?: string }).text ??
                 (part as { delta?: string }).delta ??
@@ -1071,6 +1678,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
                 if (ttftMs === null) {
                   ttftMs = roundMs(startMono);
                 }
+                textDeltaCount += 1;
                 accumulatedText += delta;
                 emitStream("text_delta", { delta });
               }
@@ -1079,36 +1687,155 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
 
           const finalUsage = await Promise.resolve(streamResult.totalUsage).catch(() => undefined);
           const steps = await Promise.resolve(streamResult.steps).catch(() => []);
+          const effectiveStepCount = steps.length || modelStepIndex;
 
-          const assistantText =
-            accumulatedText.trim() ||
-            fallbackSummaryText({
-              approvalRequiredThisTurn,
-              orderCreatedThisTurn,
-              pendingApproval,
+          // If Gemini emitted empty output with 0 tool calls on a clear generic continuation
+          // ("show me food", "haan dikhao") with saved search preferences, execute search via MCP!
+          if (
+            accumulatedText.trim().length === 0 &&
+            totalToolCalls === 0 &&
+            isContinuation &&
+            hasAnySearchPreference(activeSearchPreferences)
+          ) {
+            const searchArgs = toSearchRestaurantsArgs(activeSearchPreferences, 6);
+            totalToolCalls += 1;
+            toolsCalledThisTurn.push("search_restaurants");
+            searchExecutedThisTurn = true;
+            const tFallback = performance.now();
+            emitTrace("tool_started", "Searching with your saved preferences", {
+              tool: "search_restaurants",
+              status: "started",
             });
+            const fbResult = await mcpSession.callTool("search_restaurants", searchArgs);
+            const fbDur = roundMs(tFallback);
+            toolCallDurationsMs.push({
+              tool: "search_restaurants",
+              durationMs: fbDur,
+              isError: fbResult.isError,
+            });
+            if (!fbResult.isError && fbResult.structuredContent) {
+              emitTrace(
+                "tool_completed",
+                summarizeToolSuccess("search_restaurants", fbResult.structuredContent),
+                { tool: "search_restaurants", status: "completed", durationMs: fbDur },
+              );
+              const appliedConstraints = extractConstraintPatchFromSearchArgs(searchArgs);
+              const freshRecs = extractRecommendations(
+                "search_restaurants",
+                fbResult.structuredContent,
+              ).map((rec) => (appliedConstraints ? { ...rec, appliedConstraints } : rec));
+              recommendations = freshRecs;
+              turnRecommendations = freshRecs;
+              if (freshRecs.length > 0) {
+                searchedThisTurn = true;
+                searchZeroMatchesThisTurn = false;
+              } else {
+                searchZeroMatchesThisTurn = true;
+                searchAlternativesCountThisTurn = Array.isArray(
+                  fbResult.structuredContent.alternatives,
+                )
+                  ? (fbResult.structuredContent.alternatives as unknown[]).length
+                  : 0;
+              }
+              emitStream("recommendations", {
+                recommendations: freshRecs,
+                ...(appliedConstraints ? { appliedConstraints } : {}),
+              });
+            } else {
+              toolExecutionFailures += 1;
+              emitTrace("tool_failed", "Search could not complete", {
+                tool: "search_restaurants",
+                status: "failed",
+                durationMs: fbDur,
+              });
+            }
+          }
 
-          const status: AgentChatResponse["status"] = approvalRequiredThisTurn
-            ? "approval_required"
-            : assistantText.includes("?") && totalToolCalls === 0
-              ? "clarification_needed"
-              : "completed";
+          const usedGroundedResultFirst =
+            stoppedResultFirst &&
+            accumulatedText.trim().length === 0 &&
+            turnRecommendations.length > 0;
 
-          if (status === "clarification_needed") {
+          let assistantText = accumulatedText.trim();
+          let status: AgentChatResponse["status"];
+          let responseSource: NonNullable<AgentChatResponse["usage"]["responseSource"]> = "llm";
+          let fallbackUsed = false;
+
+          if (usedGroundedResultFirst) {
+            assistantText = buildGroundedSearchFallback(turnRecommendations);
+            if (ttftMs === null) ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: assistantText });
+            status = "completed";
+            responseSource = "grounded_search";
+          } else if (assistantText.length === 0) {
+            // Outcome-aware empty-output handling (NEVER returns generic "Done!")
+            const resolved = buildOutcomeAwareEmptyFallback({
+              orderCreatedThisTurn,
+              approvalRequiredThisTurn,
+              pendingApproval,
+              cartMutatedThisTurn,
+              cartState,
+              lastOrderId: nextLastOrderId,
+              searchedThisTurn,
+              searchExecutedThisTurn,
+              searchZeroMatchesThisTurn,
+              searchAlternativesCount: searchAlternativesCountThisTurn,
+              turnRecommendations,
+              activeSearchPreferences,
+              profileCity: profile.city,
+              isHinglishMessage: isHinglish(message),
+            });
+            assistantText = resolved.message;
+            status = resolved.status;
+            responseSource = resolved.responseSource;
+            fallbackUsed = resolved.fallbackUsed;
+            if (ttftMs === null) ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: assistantText });
+          } else if (orderCreatedThisTurn) {
+            status = "order_created";
+          } else if (approvalRequiredThisTurn) {
+            status = "approval_required";
+          } else if (cartMutatedThisTurn) {
+            status = "cart_updated";
+          } else if (searchExecutedThisTurn && searchZeroMatchesThisTurn) {
+            status = "no_matches";
+          } else if (
+            totalToolCalls === 0 &&
+            !pendingApproval &&
+            !orderCreatedThisTurn &&
+            assistantText.includes("?")
+          ) {
+            status = "clarification_needed";
+          } else {
+            status = "completed";
+          }
+
+          if (status === "clarification_needed" || status === "no_matches") {
             nextApprovalState = "AWAITING_CLARIFICATION";
-          } else if (status === "completed" && !pendingApproval && !orderCreatedThisTurn) {
+          } else if (
+            (status === "completed" || status === "cart_updated") &&
+            !pendingApproval &&
+            !orderCreatedThisTurn
+          ) {
             nextApprovalState = "IDLE";
           }
+
+          const streamDiagnostics = buildStreamDiagnostics(effectiveStepCount);
 
           return await finishTurn({
             assistantText,
             status,
-            usage: normalizeAgentUsage({
-              modelId: deps.modelId,
-              usage: finalUsage,
-              toolCallCount: totalToolCalls,
-              modelStepCount: steps.length || modelStepIndex,
-            }),
+            usage: {
+              ...normalizeAgentUsage({
+                modelId: deps.modelId,
+                usage: finalUsage,
+                toolCallCount: totalToolCalls,
+                modelStepCount: effectiveStepCount,
+              }),
+              fallbackUsed,
+              responseSource,
+            },
+            streamDiagnostics,
           });
         } catch (providerErr) {
           const stepElapsed = roundMs(lastStepStart);
@@ -1135,11 +1862,34 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             return await finishTurn({
               assistantText: recoveryMsg,
               status: "recovered_after_model_error",
-              usage: normalizeAgentUsage({
-                modelId: deps.modelId,
-                toolCallCount: totalToolCalls,
-                modelStepCount: modelStepIndex,
-              }),
+              usage: {
+                ...normalizeAgentUsage({
+                  modelId: deps.modelId,
+                  toolCallCount: totalToolCalls,
+                  modelStepCount: modelStepIndex,
+                }),
+                fallbackUsed: true,
+                responseSource: "recovery_fallback",
+              },
+              errorDiagnostic: classified.diagnostic,
+            });
+          }
+
+          if (searchedThisTurn && turnRecommendations.length > 0) {
+            const groundedSummary = buildGroundedSearchFallback(turnRecommendations);
+            emitStream("text_delta", { delta: groundedSummary });
+            return await finishTurn({
+              assistantText: groundedSummary,
+              status: "recovered_with_results",
+              usage: {
+                ...normalizeAgentUsage({
+                  modelId: deps.modelId,
+                  toolCallCount: totalToolCalls,
+                  modelStepCount: modelStepIndex,
+                }),
+                fallbackUsed: true,
+                responseSource: "timeout_fallback",
+              },
               errorDiagnostic: classified.diagnostic,
             });
           }
@@ -1175,16 +1925,111 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
   };
 }
 
-function fallbackSummaryText(params: {
-  approvalRequiredThisTurn: boolean;
+function buildOutcomeAwareEmptyFallback(params: {
   orderCreatedThisTurn: boolean;
+  approvalRequiredThisTurn: boolean;
   pendingApproval: StoredPendingApproval | null;
-}): string {
+  cartMutatedThisTurn: boolean;
+  cartState: Record<string, unknown> | null;
+  lastOrderId: string | null;
+  searchedThisTurn: boolean;
+  searchExecutedThisTurn: boolean;
+  searchZeroMatchesThisTurn: boolean;
+  searchAlternativesCount: number;
+  turnRecommendations: AgentRecommendation[];
+  activeSearchPreferences: ActiveSearchPreferences;
+  profileCity: string;
+  isHinglishMessage: boolean;
+}): {
+  message: string;
+  status: AgentChatResponse["status"];
+  responseSource: NonNullable<AgentChatResponse["usage"]["responseSource"]>;
+  fallbackUsed: boolean;
+} {
+  // Case E: Successful order placement
   if (params.orderCreatedThisTurn) {
-    return "Your order has been placed successfully.";
+    return {
+      message: params.lastOrderId
+        ? `Your order has been placed successfully (ID: ${params.lastOrderId}). You can track its progress from Order history.`
+        : "Your order has been placed successfully.",
+      status: "order_created",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
   }
+
+  // Approval preview prepared
   if (params.approvalRequiredThisTurn && params.pendingApproval) {
-    return `Please review and reply "confirm" to approve this order (round ${params.pendingApproval.round}, total ₹${params.pendingApproval.totalInr}).`;
+    return {
+      message: `Please review your order preview (total ₹${params.pendingApproval.totalInr}) and reply "confirm" to place it.`,
+      status: "approval_required",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
   }
-  return "Done! Let me know what you'd like to do next.";
+
+  // Case D: Successful cart mutation
+  if (params.cartMutatedThisTurn) {
+    const itemCount =
+      typeof params.cartState?.itemCount === "number" ? params.cartState.itemCount : 0;
+    const totalInr = typeof params.cartState?.totalInr === "number" ? params.cartState.totalInr : 0;
+    return {
+      message:
+        itemCount === 0
+          ? "Your cart is now empty."
+          : `Your cart is updated (${itemCount} item${itemCount === 1 ? "" : "s"}, total ₹${totalInr}).`,
+      status: "cart_updated",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
+  }
+
+  // Case A: Successful search with fresh valid recommendations
+  if (params.searchedThisTurn && params.turnRecommendations.length > 0) {
+    return {
+      message: buildGroundedSearchFallback(params.turnRecommendations),
+      status: "completed",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
+  }
+
+  // Case B: Search executed with zero strict matches
+  if (params.searchExecutedThisTurn && params.searchZeroMatchesThisTurn) {
+    const prefsText = formatSearchPreferencesSummary(params.activeSearchPreferences);
+    const altNote =
+      params.searchAlternativesCount > 0
+        ? ` I found ${params.searchAlternativesCount} safer nearby alternative${params.searchAlternativesCount === 1 ? "" : "s"} with relaxed filters.`
+        : "";
+    return {
+      message: params.isHinglishMessage
+        ? `${params.profileCity} mein${prefsText ? ` (${prefsText})` : ""} koi exact match nahi mila.${altNote} Kya koi non-safety filter (jaise spice ya cuisine) relax karoon?`
+        : `I couldn't find exact matches in ${params.profileCity}${prefsText ? ` for ${prefsText}` : ""}.${altNote} Would you like me to relax a non-safety filter like spice level, cuisine, or delivery time?`,
+      status: "no_matches",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
+  }
+
+  // Case C: Empty model response with NO useful tool execution — NEVER claim completion!
+  const prefsText = formatSearchPreferencesSummary(params.activeSearchPreferences);
+  if (prefsText) {
+    return {
+      message: params.isHinglishMessage
+        ? `Samajh gaya — aap ${prefsText} dekhna chahte hain. Reply mein "show me food" bol dein ya budget/dish batayein taaki main options dikha sakoon.`
+        : `I caught your preference for ${prefsText}, but couldn't pull options in this response. Reply "show me food" and I'll search right away, or tell me your preferred budget or dish.`,
+      status: "clarification_needed",
+      responseSource: "empty_model_recovery",
+      fallbackUsed: true,
+    };
+  }
+
+  return {
+    message: params.isHinglishMessage
+      ? "Main is baar options generate nahi kar paaya. Kripya thoda specific batayein (jaise cuisine, spice level, ya budget) aur main phir se search karunga."
+      : "I couldn't generate a complete response for that request. Please try again or share a cuisine, spice level, or budget so I can search for you.",
+    status: "empty_response",
+    responseSource: "empty_model_recovery",
+    fallbackUsed: true,
+  };
 }

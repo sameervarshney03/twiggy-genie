@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Paneer curry illustration">
+  <rect width="400" height="300" fill="#FAF0E8"/>
+  <circle cx="200" cy="158" r="102" fill="#E6D8CC"/>
+  <circle cx="200" cy="152" r="96" fill="#FFFFFF"/>
+  <circle cx="200" cy="152" r="80" fill="#DC5626"/>
+  <rect x="150" y="122" width="26" height="24" rx="5" fill="#FFF3DF" transform="rotate(-10 163 134)"/>
+  <rect x="206" y="116" width="28" height="24" rx="5" fill="#FFEBD0" transform="rotate(14 220 128)"/>
+  <rect x="176" y="160" width="28" height="24" rx="5" fill="#FFF3DF" transform="rotate(6 190 172)"/>
+  <rect x="224" y="156" width="22" height="22" rx="5" fill="#FFE6C2" transform="rotate(-18 235 167)"/>
+  <circle cx="152" cy="176" r="6" fill="#4F8A47"/>
+  <circle cx="204" cy="148" r="5" fill="#4F8A47"/>
+  <circle cx="236" cy="136" r="4" fill="#A1C88A"/>
+</svg>

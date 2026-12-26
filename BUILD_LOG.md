@@ -183,3 +183,62 @@ Chronological log of actual completed work and executed verification commands. O
   - **`ttfeMs: 542ms`** (`conversation_started`, `message_started`, `agent_status` streamed immediately).
   - Step 1 succeeded: real `search_restaurants` MCP tool executed and `recommendations` streamed!
   - Step 2 hit the `60s` total timeout before emitting `text_delta` (`ttftMs: null`, `totalMs: 61700`, `internalTokensRemaining: 0`). Recorded honestly without retrying to conserve free-tier quota.
+
+## 2026-12-26 (IST) — Phase 5A: Complete Functional Frontend, Design System, Timeout Recovery & Playwright E2E
+
+- Installed `lucide-react` and `motion` in `@twiggy/web`, and `@playwright/test@^1.66.1` at workspace root (`-w`). Added `test:e2e` script in root `package.json`.
+- Backend resilience & DTO enrichment:
+  - Added `publicPendingApprovalSummarySchema` (`PublicPendingApprovalSummary`) on `ConversationSummaryDto` (omits raw `confirmationId`) in `packages/shared/src/agent-schemas.ts`.
+  - Added `recovered_with_results` status, `fallbackUsed`, `buildGroundedSearchFallback()`, and enriched recommendation fields (`rating`, `jainFriendly`, `declaredAllergens`, `withinDefaultBudget`, `cuisine`, `isOpen`) in `apps/api/src/agent/`.
+  - Added unit regression test `"recovers with grounded deterministic summary when search succeeded before step-2 timeout"` in `apps/api/src/agent/agent-unit.test.ts`.
+- Local food imagery & provenance: `apps/web/public/images/` (3 AI-generated photos: `chaat.jpg`, `dessert.jpg`, `seafood.jpg`; 9 hand-authored editorial SVGs: `auth-hero.svg`, `dosa.svg`, `biryani.svg`, `paneer.svg`, `noodles.svg`, `healthy.svg`, `thali.svg`, `chole.svg`, `fallback.svg`) with `PROVENANCE.md`.
+- Built Next.js 15 App Router frontend (`apps/web`):
+  - Design tokens (`globals.css`, light + warm charcoal dark themes), FOUC-free `layout.tsx`, `ThemeProvider` wrapped with `<MotionConfig reducedMotion="user">`, `BrandLogo`, `icon.svg`.
+  - Typed API & SSE clients (`lib/types.ts`, `lib/api.ts`, `lib/sse.ts`, `lib/food-images.ts`).
+  - Components: `auth-gate.tsx`, `auth-shell.tsx`, `app-shell.tsx`, `ui-helpers.tsx`, `tool-trace.tsx`, `recommendation-card.tsx`, `approval-card.tsx`, `cart-panel.tsx`, `order-tracking-view.tsx`, `chat-workspace.tsx`.
+  - All 8 routes: `/`, `/signup`, `/onboarding`, `/chat`, `/chat/[conversationId]`, `/orders`, `/orders/[orderId]`, `/preferences`.
+- Built isolated Playwright E2E harness (`playwright.config.ts`, `tests/e2e/api-server.ts`, `tests/e2e/twiggy-genie.spec.ts`) using real Express + Better Auth + `/mcp` + Drizzle on isolated Neon testing branch with `MockLanguageModelV4` (zero Gemini quota spent).
+- Real bugs caught & fixed during E2E & screenshot inspection:
+  1. `finishTurn` in `agent-orchestrator.ts` emitted trace `status: "info"` instead of `turnStatus`, `fallbackUsed`, `pendingApproval`, `lastOrderId`, and `approvalState` on `response_completed` SSE events — fixed and verified live.
+  2. `approval-card.tsx` lowercased full-sentence warning strings from the server — fixed to only format uppercase snake_case codes.
+  3. `order-tracking-view.tsx` rendered `"Connecting...."` (extra period) — fixed.
+  4. Mobile composer placeholder wrapped inside fixed single-row height at `360px`/`390px` — shortened placeholder to `"Ask Genie or edit your cart…"` and increased min-height to `42px`.
+- Verification recorded in final Phase 5A report (after full post-edit re-run).
+
+## 2026-12-26 (IST) — Phase 5A.1: Premium Product Design Refinement, Constraint Audit & Result-First Search
+
+- **Budget consistency audit:** Confirmed dark-mode `05-chat-dark-desktop.png` showed `₹341`/`₹343`/`₹409` under `"Spicy veg under ₹300"` because `tests/e2e/api-server.ts` invoked `search_restaurants({ limit: 5 })` without budget args for `"timeout recovery"`. Also discovered browser `+ Add` clicks did not forward explicit search constraints into `carts.active_constraints`. Fixed both: propagated `appliedConstraints` on `AgentRecommendation` into `cartApi.addItem()`, updated E2E mock parser for `under`/`at most`, and proved cart `+` past `₹300` triggers `409 EXPLICIT_BUDGET_EXCEEDED`.
+- **Result-first single-step search:** Added `isSimpleSearchRequest()` + `shouldStopResultFirst` in `agent-orchestrator.ts` and `responseSource` on `agentUsageSchema`. Simple discovery queries skip step-2 Gemini inference (`modelStepCount === 1`, `responseSource: "grounded_search"`). Tracked `turnRecommendations` separately so stale prior-turn recommendations are never reused on failed turns.
+- **Realistic food photography system:** Generated 10 additional cohesive editorial food photos (`auth-hero.jpg`, `dosa.jpg`, `medu-vada.jpg`, `paneer-butter-masala.jpg`, `kadai-paneer.jpg`, `biryani.jpg`, `chole-bhature.jpg`, `pav-bhaji.jpg`, `fried-rice.jpg`, `thali.jpg`) joining `chaat.jpg`, `dessert.jpg`, `seafood.jpg` (**13 total JPGs**). Exact dataset coverage: **`1,653 / 3,000` dishes (`55.1%`, 25/47 base families)**. Remaining 22 families encountered `HTTP 429 RESOURCE_EXHAUSTED` (reset ~4h17m) and render honest dark/light-aware neutral category tiles. Updated `apps/web/public/images/PROVENANCE.md`.
+- **UI/UX redesign across all screens:** `auth-shell.tsx`, `page.tsx`, `signup/page.tsx`, `onboarding/page.tsx`, `app-shell.tsx`, `chat-workspace.tsx`, `recommendation-card.tsx`, `cart-panel.tsx`, `approval-card.tsx`, `order-tracking-view.tsx`. Removed developer-facing copy (`HttpOnly`, `Step 1 of 1`, `city-centroid`, `Round 1`, `Cart v9`, `Haversine`, `0s/15s/30s/60s/90s`, synthetic email in sidebar). Added centered empty-chat discovery homepage with 4 photographic category tiles, hidden empty desktop cart column, inline cart quantity stepper on recommendation cards, mobile horizontal snap carousel, cart line thumbnails, and refined animations.
+- Verification recorded in Phase 5A.1 report after full suite execution.
+
+## 2026-12-26 (IST) — Urgent Agent Fix: Removed False `"Done!"` Fallback, Added Outcome-Aware Recovery & Persistent Search Context
+
+- **Root cause:** Observed `"Done! Let me know what you'd like to do next."` came directly from `fallbackSummaryText()` in `apps/api/src/agent/agent-orchestrator.ts` when `accumulatedText` was empty (0 text deltas / 0 useful tool calls), which also falsely marked the turn as `status: "completed"`. Additionally, `conversations.active_context_json` was not injected into `buildDynamicContext()` or updated with structured search preferences.
+- **Changes implemented (zero DB migration, zero frontend redesign):**
+  - Permanently deleted `"Done! Let me know what you'd like to do next."` and replaced with outcome-aware Cases A–F (`completed`/`grounded_search`, `no_matches`, `cart_updated`, `order_created`, `approval_required`, `clarification_needed`, `empty_response`, `provider_unavailable`/`rate_limited`).
+  - Added full `streamDiagnostics` capture (`finishReason`, `rawFinishReason`, `modelStepCount`, `modelGenerationCount`, `toolCallCount`, `toolNames`, `toolValidationFailures`, `toolExecutionFailures`, `textDeltaCount`, `accumulatedTextLength`, `currentTurnRecommendationCount`, `maxOutputTokens`, `aborted`, `timedOut`, `unhandledStreamPartTypes`).
+  - Added `apps/api/src/agent/search-context.ts` for conversation-scoped `activeSearchPreferences` (stored in existing `conversations.active_context_json`, separate from permanent profile, never derived from `conv.title`). Supports English/Hinglish descriptive cues (`Healthy` + spice/budget/ETA/allergens), generic continuations (`"show me food"`, `"haan dikhao"`, `"aur dikhao"`), deliberate changes, and topic resets (preserving accumulated allergens).
+  - Updated `prompts.ts` (kept `<1800` chars) with official 8 cuisine categories (`Healthy`, etc.), descriptive mapping, continuation rule, and explicit no-calorie/macro/health-claim rule.
+  - Added `apps/api/src/agent/empty-response-and-context.test.ts` (7 tests) + Playwright browser regression reproducing the exact reported flow + `apps/api/src/agent/repro-delhi.ts`.
+- **Controlled live Gemini verification (`gemini-3.6-flash`, `thinkingLevel: "minimal"`, Delhi / `nonveg` / `₹500`, isolated Neon branch):**
+  - Turn 1 (`"i want something spicy which is good for health"`): `status: "completed"`, `responseSource: "grounded_search"`, `modelStepCount: 1`, `search_restaurants` `1,021ms` → `D1416` (`Sprouts Chaat (Special)`, `R057 Tadka Co 57` Healthy, ₹338, 46 min), `input: 2,300`, `output: 21`, `reasoningTokens: 0`, `latencyMs: 39,803ms`.
+  - Turn 2 (`"show me food"`, same `conversationId`): filters retained → `search_restaurants` `748ms` → `D1416` (`Sprouts Chaat (Special)`, ₹338, 46 min), `modelStepCount: 1`, `responseSource: "grounded_search"`, `input: 2,363`, `output: 21`, `reasoningTokens: 0`, `latencyMs: 44,698ms`.
+  - `internalTokensRemaining: 0`, `toolValidationFailures: 0`, `toolExecutionFailures: 0`, `unhandledStreamPartTypes: []`.
+- Verification results recorded after final suite execution.
+
+## 2026-12-26 (IST) — Recommendation Quality, Superlative Honesty, Continuation Fast Path & Deployment Readiness
+
+- **Read-only primary DB verification:** Confirmed all **3** migrations (`0000`, `0001`, **`0002_late_drax.sql`**) and all **15** public tables exist on `DATABASE_URL`. Confirmed all 4 Delhi open `Healthy` spicy (`spice_level >= 3`, `price <= 500`) dishes on `R057 Tadka Co 57`: `D1416` (`₹338`, prep 25m, rating 3.5), `D1401` (`₹405`, prep 25m, rating 3.3), `D1415` (`₹405`, prep 18m, rating 3.2), and `D1419` (`Paneer Tikka Salad (Special)`, `₹270`, prep 12m, rating 3.1, `dairy`).
+- **Root cause of single-dish result (`D1416` only):** `extractRecommendations("search_restaurants")` took only `dishes[0]` per restaurant, and `SAMPLE_DISHES_PER_RESTAURANT = 3` omitted `#4` (`D1419`).
+- **Changes implemented:**
+  - Multi-dish extraction + deterministic `get_menu` MCP enrichment when `1–2` restaurants match with `matchingDishCount > sampleMatchingDishes.length` (zero extra tool names, zero second Gemini call), tracked via `modelToolsCalledThisTurn` so Result-First single-step stopping stays active.
+  - Base-dish-family diversity ordering (`normalizeDishFamilyKey`, `diversifyRecommendations`) surfaces `D1416` + `D1419` ahead of duplicate `Sprouts Chaat` variants (`D1401`, `D1415`).
+  - Corrected `buildGroundedSearchFallback()` superlatives: single-item replies use plain factual phrasing; multi-item replies distinguish dish count vs restaurant count and qualify superlatives (`"Among these options..."`).
+  - Deterministic generic continuation fast path (`"show me food"`, `"haan dikhao"`, `"show options"`, `"show them"`, `"aur dikhao"`, `"show more"`) executes real MCP `search_restaurants` + `get_menu` with **0 Gemini calls**, `seenDishIds` pagination, and honest exhaustion reporting.
+  - Added latency fields (`providerPrepMs`, `systemPromptBytes`, `dynamicContextBytes`, `toolSchemaBytes`, `timeToFirstRecommendationMs`) and [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
+  - Added `apps/api/src/agent/recommendation-quality.test.ts` (3 tests).
+- **Controlled live Delhi check (`repro-delhi.ts`, `gemini-3.6-flash`, isolated Neon branch):**
+  - Turn 1 (`"i want something spicy which is good for health"`): Gemini hit `60s` timeout (`totalMs: 60,931ms`, `timedOut: true`, non-LLM overhead `<800ms`, `systemPromptBytes: 1,720`, `dynamicContextBytes: 225`, `toolSchemaBytes: 5,396`); truthful `clarification_needed` recovery preserved `{ cuisine: "Healthy", minSpice: 3 }` with zero `"Done!"` fallback.
+  - Turn 2 (`"show me food"`): **`1,878ms`** (down from **`44,698ms` — `-95.8%`**!), **`modelStepCount: 0`**, **`totalTokens: 0`**, `responseSource: "deterministic_fast_path"`, `timeToFirstRecommendationMs: 1,392ms`, returned all **4** diversified dishes (`D1416`, `D1419`, `D1401`, `D1415`) via `search_restaurants` (`260ms`) + `get_menu` (`301ms`).

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Healthy Indian salad bowl illustration">
+  <rect width="400" height="300" fill="#F2F4EE"/>
+  <circle cx="200" cy="156" r="102" fill="#DCE2D5"/>
+  <circle cx="200" cy="150" r="96" fill="#FFFFFF"/>
+  <circle cx="200" cy="150" r="80" fill="#70A35A"/>
+  <circle cx="168" cy="128" r="24" fill="#95C47C"/>
+  <circle cx="232" cy="142" r="22" fill="#4D7E3B"/>
+  <circle cx="194" cy="176" r="14" fill="#E85A2A"/>
+  <circle cx="222" cy="116" r="11" fill="#F0BA54"/>
+  <rect x="150" y="156" width="24" height="22" rx="5" fill="#FFF3DF" transform="rotate(-12 162 167)"/>
+  <circle cx="234" cy="176" r="13" fill="#F7DE7B"/>
+</svg>

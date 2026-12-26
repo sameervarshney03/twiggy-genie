@@ -1,17 +1,97 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --tg-bg: #faf9f6;
+  --tg-surface: #ffffff;
+  --tg-surface-muted: #f3f1ec;
+  --tg-ink: #20201e;
+  --tg-ink-secondary: #686862;
+  --tg-border: #e9e7e2;
+  --tg-accent: #e04615;
+  --tg-accent-bright: #f4511e;
+  --tg-accent-hover: #c93b0f;
+  --tg-accent-soft: #fff0e9;
+  --tg-success: #1f7a4c;
+  --tg-success-soft: #eaf6ef;
+  --tg-warning: #a15c07;
+  --tg-warning-soft: #fef6e7;
+  --tg-danger: #c02a2a;
+  --tg-danger-soft: #fdeeee;
+  --tg-shadow-sm: 0 1px 2px rgba(32, 32, 30, 0.04), 0 1px 3px rgba(32, 32, 30, 0.03);
+  --tg-shadow-md: 0 6px 24px rgba(32, 32, 30, 0.07), 0 1px 3px rgba(32, 32, 30, 0.04);
 }
 
+.dark {
+  color-scheme: dark;
+  --tg-bg: #151412;
+  --tg-surface: #1e1c19;
+  --tg-surface-muted: #26231f;
+  --tg-ink: #f4f1ea;
+  --tg-ink-secondary: #aba49a;
+  --tg-border: #312d27;
+  --tg-accent: #ff6b3d;
+  --tg-accent-bright: #ff784d;
+  --tg-accent-hover: #f4511e;
+  --tg-accent-soft: #2e1f18;
+  --tg-success: #4cc38a;
+  --tg-success-soft: #172b21;
+  --tg-warning: #f5b947;
+  --tg-warning-soft: #2d2415;
+  --tg-danger: #f06e6e;
+  --tg-danger-soft: #2e1919;
+  --tg-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --tg-shadow-md: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+html,
 body {
+  height: 100%;
+  background-color: var(--tg-bg);
+  color: var(--tg-ink);
   font-family:
+    "Manrope",
+    "Geist",
+    ui-sans-serif,
     system-ui,
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
-    Roboto,
-    "Helvetica Neue",
-    Arial,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle custom scrollbars for independently scrolling chat & cart regions */
+.tg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.tg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.tg-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--tg-border);
+  border-radius: 999px;
+}
+.tg-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--tg-ink-secondary);
+}
+
+/* Safe-area padding helper for mobile bottom bars & composers */
+.tg-safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

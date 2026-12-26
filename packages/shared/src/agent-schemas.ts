@@ -67,10 +67,23 @@ export const orderStreamEventSchema = z.object({
 });
 export type OrderStreamEvent = z.infer<typeof orderStreamEventSchema>;
 
+export const publicPendingApprovalSummarySchema = z.object({
+  round: z.union([z.literal(1), z.literal(2)]),
+  totalInr: z.number().int().nonnegative(),
+  expiresAt: z.string().datetime(),
+  cartVersion: z.number().int().min(1),
+  requiresHighValueConfirmation: z.boolean(),
+  requiresDefaultBudgetConfirmation: z.boolean(),
+  reasons: z.array(z.string()),
+  requiredNextAction: z.string(),
+});
+export type PublicPendingApprovalSummary = z.infer<typeof publicPendingApprovalSummarySchema>;
+
 export const conversationSummarySchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
   approvalState: approvalStateSchema,
+  pendingApproval: publicPendingApprovalSummarySchema.nullable().optional(),
   lastOrderId: z.string().uuid().nullable(),
   turnNumber: z.number().int().nonnegative(),
   version: z.number().int().min(1),

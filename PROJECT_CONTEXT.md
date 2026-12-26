@@ -10,8 +10,8 @@ Twiggy Genie is a solo AccioJob / India AI Open (Round 2) hackathon submission: 
 
 - **Repository:** `sameervarshney03/twiggy-genie`
 - **Deadline:** 27 December 2026
-- **Current Phase Completed:** Phase 4B + Phase 4C — Persistent Multi-Turn Agent, Approval FSM, SSE Streaming & Live Order Tracking
-- **Next Phase:** Phase 5 — Genie Web UI (`apps/web`), Playwright E2E & 40-Intent Evaluations
+- **Current Phase Completed:** Recommendation Quality, Continuation Fast Path & Deployment Readiness Pass
+- **Next Phase:** Phase 5B — Reproducible 40-Intent Evaluations & Production Deployment
 
 ## Mandatory Requirements (M1–M6)
 
@@ -98,16 +98,26 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Live authenticated order tracking SSE (`GET /api/orders/:orderId/stream`) scheduled around exact transition timestamps (`15s/30s/60s/90s`), closing on `DELIVERED`/`CANCELLED`/disconnect.
   - Complete frontend handoff contract: `docs/FRONTEND_CONTRACT.md`.
 
+- **Phase 5A (Complete — functional frontend, timeout recovery & Playwright E2E verified):**
+  - Added `PublicPendingApprovalSummary` (`packages/shared/src/agent-schemas.ts`) returned safely on `GET /api/conversations/:id` (never exposes raw `confirmationId`).
+  - Added `recovered_with_results` status + `buildGroundedSearchFallback()` + `fallbackUsed` tracking + enriched recommendation metadata (`rating`, `jainFriendly`, `declaredAllergens`, `withinDefaultBudget`, `cuisine`, `isOpen`) in `apps/api/src/agent/`.
+  - Fixed `finishTurn` SSE `response_completed` payload to emit `turnStatus`, `fallbackUsed`, `pendingApproval`, `lastOrderId`, and `approvalState` (caught by Playwright E2E!).
+  - Built complete Next.js 15 App Router frontend (`apps/web`): Light (`#FAF9F6`/`#FFFFFF`/`#E04615`) + warm Charcoal Dark (`#151412`/`#1E1C19`/`#FF6B3D`) design system, `lucide-react`, `motion/react` w/ `<MotionConfig reducedMotion="user">`, local dish-family imagery (`apps/web/public/images/` w/ honest `PROVENANCE.md`), Better Auth cookie login/signup, explicit onboarding gate, 3-region desktop workspace + mobile drawer/bottom sheet, SSE chat streaming + result-first recovery, expandable MCP tool traces, two-round high-value approval card, live order tracking SSE + cancellation, order history, and preferences editor.
+- **Phase 5A.1 (Complete — design refinement, budget audit, result-first search & E2E verified):**
+  - Root cause of Phase 5A dark-mode screenshot (`₹341`/`₹343`/`₹409` under `"Spicy veg under ₹300"`): `tests/e2e/api-server.ts` mock handler for `"timeout recovery"` sent `search_restaurants({ limit: 5 })` without budget filters while conversation title remained `"Spicy veg under ₹300"`. Fixed mock handler + propagated `appliedConstraints` from `search_restaurants` cards into `POST /api/cart/items` so clicking **`+`** past active limits deterministically triggers `EXPLICIT_BUDGET_EXCEEDED`.
+  - Implemented Result-First single-step search (`isSimpleSearchRequest`, `stopWhen: [isStepCount, shouldStopResultFirst]`, `responseSource: "grounded_search"`) in `agent-orchestrator.ts` — simple searches complete in **1** Gemini step instead of 2; complex comparison/edit/order queries continue to step 2. Stale prior-turn recommendations are never reused on failed turns.
+  - Replaced mixed photo/SVG cards with **13 cohesive original AI-generated editorial photographs** (`1,653 / 3,000` dishes = `55.1%`, 25/47 base families) + honest theme-aware neutral category tiles for the 22 unphotographed families (after model quota hit HTTP `429`).
+  - Redesigned login/signup (full-bleed hero photo, zero developer text), onboarding (removed `"Step 1 of 1"`, diet icons, accessible white-check allergen chips, budget presets), empty chat discovery homepage (`"Hey, <firstName>"`, centered composer, 4 category tiles, empty desktop cart hidden), sidebar account menu (initials avatar, no synthetic email), recommendation cards (inline cart quantity stepper + mobile horizontal snap carousel), cart panel (thumbnails, consolidated warnings), consumer-friendly approval card, and order tracking (`"Demo mode · Order updates are accelerated."`).
+
 ### Pending
 
-- **Phase 5:** Genie web UI (`apps/web`), Playwright E2E, full 40-intent evaluation harness.
-- **Phase 5:** End-to-end eval harness (all 40 intents) + Playwright E2E tests.
-- **Phase 6:** Polish, bonus targets, deployment.
+- **Phase 5B:** Reproducible automated eval harness covering official intents (target: all 40).
+- **Phase 6:** Polish, bonus targets, deployment (and manual `pnpm db:migrate` for `0002_late_drax.sql` on primary DB).
 
 ## Current Notes & Blockers
 
 - Peer dependency warning (known issue): `better-call@1.4.6` declares `zod@^4.0.0` while workspace pins `zod@3.25.76`. Continue monitoring during Phase 4 AI SDK work.
-- Read-only check confirmed both migrations (`0000` and `0001_low_electro.sql`) and all Phase 2C columns (`carts.active_constraints`, `order_confirmations.round`, `order_confirmations.parent_confirmation_id`) are applied on the primary DB as well as the isolated testing branch.
+- Read-only check confirmed **all 3 migrations (`0000`, `0001_low_electro.sql`, and `0002_late_drax.sql`) and all 15 public tables** are now applied on the **primary DB** as well as the isolated testing branch. See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
 - `GOOGLE_GENERATIVE_AI_API_KEY` is present in local `.env` (never inspected or logged; used starting Phase 4).
 - Manual MCP Inspector GUI check was not executed during Phase 3; automated verification uses real `@modelcontextprotocol/sdk` `Client` + `StreamableHTTPClientTransport`.
 

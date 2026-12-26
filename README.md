@@ -2,7 +2,7 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 4B + 4C (Persistent Multi-Turn, Approval FSM, SSE Streaming & Live Tracking)
+## Current Status — Phase 5A (Functional Frontend, Design System & Timeout Recovery)
 
 Implemented and verified so far:
 
@@ -11,13 +11,14 @@ Implemented and verified so far:
 - Neon PostgreSQL 18.7 data layer with Drizzle ORM, **15 tables** across 3 migrations (`0000`, `0001` on primary & testing DBs; `0002_late_drax.sql` applied on **isolated testing branch only** — see manual prod command below)
 - Express 4 API (`apps/api`) with Better Auth 1.7.32 sessions, `POST /api/eval/token`, `GET/PATCH /api/profile`, Commerce Catalogue API, Cart/Confirmation/Checkout/Order Lifecycle API, and **`GET /api/orders/:orderId/stream`** live SSE tracking
 - Authenticated remote **MCP server at `/mcp`** (`@modelcontextprotocol/sdk@1.32.3`, stateless Streamable HTTP, bearer-only auth, exact 8 tools)
-- **Persistent Multi-Turn Gemini Agent (`POST /api/agent/chat` + `POST /api/agent/chat/stream`)** using `ai@7.1.20` + `@ai-sdk/google@4.0.149` (`gemini-3.6-flash`, `GEMINI_THINKING_LEVEL=minimal`), DB-backed turn lease locks, `clientMessageId` idempotency, 5-state approval FSM, English + Hinglish deterministic fast paths, real `streamText()` SSE deltas, and short-lived internal MCP credentials (`timeoutMs + 15s`, revoked in `finally`)
+- **Persistent Multi-Turn Gemini Agent (`POST /api/agent/chat` + `POST /api/agent/chat/stream`)** using `ai@7.1.20` + `@ai-sdk/google@4.0.149` (`gemini-3.6-flash`, `GEMINI_THINKING_LEVEL=minimal`), DB-backed turn lease locks, `clientMessageId` idempotency, 5-state approval FSM, English + Hinglish deterministic fast paths, real `streamText()` SSE deltas, **`recovered_with_results` timeout recovery**, enriched recommendation DTOs, sanitized public `pendingApproval` summary on `GET /api/conversations/:id`, and short-lived internal MCP credentials (`timeoutMs + 15s`, revoked in `finally`)
 - Conversation REST API (`/api/conversations*`) with strict ownership checks, pagination, and order-safe archiving
 - Full frontend handoff spec: [docs/FRONTEND_CONTRACT.md](./docs/FRONTEND_CONTRACT.md)
-- Minimal Next.js 15 App Router + Tailwind CSS v4 placeholder (`apps/web`)
+- **Complete Next.js 15 App Router Web App (`apps/web`)**: warm food-first Light + Charcoal Dark design system (`lucide-react`, `motion/react`), Better Auth cookie login/signup, explicit onboarding gate, 3-region desktop workspace + responsive mobile drawer/cart sheet, robust SSE chat consumer with result-first recovery, expandable tool traces, local dish-family imagery (`apps/web/public/images/`), two-round approval card, live order tracking SSE + cancellation, order history, and preferences editor
+- **Playwright E2E test suite (`tests/e2e/twiggy-genie.spec.ts`)** running against an isolated mock-LLM API server + isolated Neon testing branch with desktop/tablet/mobile/dark-mode screenshot capture
 
-> **Pending manual production migration (when ready):** `pnpm db:migrate` (applies additive `0002_late_drax.sql` adding `conversations` and `conversation_messages`).
-> **Not yet implemented:** Final frontend UI (`apps/web`), voice features, full 40-intent eval harness (Phase 5), Playwright E2E, and deployment.
+> **Primary DB Migration Status (verified read-only):** All 3 migrations (`0000`, `0001`, and `0002_late_drax.sql`) and all **15** tables are applied on `DATABASE_URL`. Deployment guide: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
+> **Not yet implemented:** Full 40-intent automated evaluation harness (Phase 5B), voice features, and deployment.
 
 ## Prerequisites
 
@@ -64,6 +65,7 @@ _(Ordinary `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test` require 
 | `pnpm typecheck`          | Build internal packages, then typecheck all workspace packages       |
 | `pnpm test`               | Run offline Vitest unit and HTTP tests                               |
 | `pnpm test:integration`   | Run live DB + MCP SDK tests (requires isolated `TEST_DATABASE_URL`)  |
+| `pnpm test:e2e`           | Run Playwright E2E suite (mock LLM + isolated `TEST_DATABASE_URL`)   |
 | `pnpm mcp:smoke`          | Run end-to-end MCP smoke script against isolated `TEST_DATABASE_URL` |
 | `pnpm agent:check`        | Minimal live Gemini generation + function-calling check              |
 | `pnpm agent:smoke`        | Controlled 2-prompt live Gemini + real `/mcp` smoke (isolated DB)    |
@@ -168,8 +170,9 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 3 — Authenticated Streamable HTTP MCP server (`/mcp`, 8 exact tools)
 - [x] Phase 4A — Gemini agent foundation, authenticated MCP client, controlled tool loop & approval gate (`POST /api/agent/chat`)
 - [x] Phase 4B + 4C — Persistent conversations, approval FSM, Hinglish fast paths, SSE chat streaming (`POST /api/agent/chat/stream`), live order tracking SSE (`GET /api/orders/:orderId/stream`), & `docs/FRONTEND_CONTRACT.md`
-- [ ] Phase 5 — Genie web UI (`apps/web`), Playwright E2E & reproducible 40-intent evaluations
-- [ ] Phase 5 — Reproducible evals (target: all 40 intents) & Playwright E2E
+- [x] Phase 5A — Complete functional Next.js frontend (`apps/web`), design system, timeout-after-recommendations recovery, & Playwright E2E suite
+- [x] Phase 5A.1 — Premium UI/UX refinement, realistic food photography (`55.1%` dish coverage + neutral category fallbacks), budget constraint propagation, & Result-First single-step search
+- [ ] Phase 5B — Reproducible evals (target: all 40 intents)
 - [ ] Phase 6 — Polish, bonus targets, deployment
 
 ## Official Contract (Implemented)

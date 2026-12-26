@@ -260,3 +260,17 @@ Lightweight ADRs documenting approved engineering choices for Twiggy Genie.
 - **Context:** `apps/web` needs real incremental streaming text, ordered tool traces, and live order progress without duplicating orchestration logic or tight DB polling loops.
 - **Decision:** Power both `POST /api/agent/chat` and `POST /api/agent/chat/stream` with one `streamText()` orchestrator, emit structured `SseEventEnvelope` events with `15s` heartbeats, and schedule `GET /api/orders/:orderId/stream` wake-ups strictly around the next simulated transition timestamp (clamped `[1s, 15s]`, closed cleanly on terminal state or disconnect).
 - **Consequences:** Zero drift between JSON and SSE chat, honest `ttfeMs`/`ttftMs` measurements, and low DB load during live tracking.
+
+## ADR-038: Result-First Timeout Recovery (`recovered_with_results`)
+
+- **Status:** Accepted (Implemented in Phase 5A)
+- **Context:** In live Phase 4C testing, `gemini-3.6-flash` executed `search_restaurants` and streamed valid recommendations on step 1, then timed out at `60s` while generating the final text summary on step 2.
+- **Decision:** Track `searchedThisTurn` in `agent-orchestrator.ts`. If a provider error or timeout occurs after verified recommendations exist (with no mutations), emit a deterministic grounded summary (`buildGroundedSearchFallback()`), persist `status: "recovered_with_results"` and `usage.fallbackUsed: true`, and emit `turnStatus`/`fallbackUsed` on the `response_completed` SSE event so cards stay interactive with `Add` buttons.
+- **Consequences:** Users remain unblocked and can add verified dishes or review their cart even when step-2 LLM prose generation stalls.
+
+## ADR-039: Local Dish-Family Artwork with Explicit Provenance
+
+- **Status:** Accepted (Implemented in Phase 5A)
+- **Context:** External stock food image CDNs break offline, violate reproducibility, or risk mismatched photography. During Phase 5A image generation, 3 photo briefs succeeded and remaining briefs hit HTTP 503 capacity limits.
+- **Decision:** Ship 3 generated dish photos (`chaat.jpg`, `dessert.jpg`, `seafood.jpg`) plus 9 cohesive hand-authored editorial SVGs mapped deterministically to actual `data/raw/dishes.json` families, documented honestly in `apps/web/public/images/PROVENANCE.md`, with an `onError` fallback to `/images/fallback.svg`.
+- **Consequences:** Zero broken external links, crisp offline rendering, and transparent asset provenance.

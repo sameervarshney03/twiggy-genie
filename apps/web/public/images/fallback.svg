@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Indian meal illustration">
+  <rect width="400" height="300" fill="#F7F1E9"/>
+  <circle cx="200" cy="156" r="96" fill="#E8DDD0"/>
+  <circle cx="200" cy="150" r="90" fill="#FFFFFF"/>
+  <path d="M138 164 Q200 110 262 164 Z" fill="#F4511E" opacity="0.88"/>
+  <rect x="132" y="164" width="136" height="10" rx="5" fill="#20201E" opacity="0.8"/>
+  <circle cx="200" cy="126" r="8" fill="#F4511E"/>
+</svg>

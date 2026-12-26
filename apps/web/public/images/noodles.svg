@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Hakka noodles illustration">
+  <rect width="400" height="300" fill="#F7F1EA"/>
+  <circle cx="200" cy="158" r="102" fill="#E3D9CD"/>
+  <circle cx="200" cy="152" r="96" fill="#2A2622"/>
+  <path d="M126 146 Q172 110 226 146 T282 138" fill="none" stroke="#EAB85E" stroke-width="8" stroke-linecap="round"/>
+  <path d="M122 164 Q176 128 232 166 T282 158" fill="none" stroke="#D99B3B" stroke-width="8" stroke-linecap="round"/>
+  <path d="M134 182 Q184 150 234 184 T274 176" fill="none" stroke="#F4D38C" stroke-width="7" stroke-linecap="round"/>
+  <rect x="160" y="118" width="22" height="7" rx="3" fill="#D94B20" transform="rotate(-24 171 121)"/>
+  <rect x="218" y="168" width="24" height="7" rx="3" fill="#5D9A52" transform="rotate(18 230 171)"/>
+  <circle cx="192" cy="144" r="5" fill="#5D9A52"/>
+</svg>

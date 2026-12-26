@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Indian biryani illustration">
+  <rect width="400" height="300" fill="#F8EFE4"/>
+  <circle cx="200" cy="156" r="106" fill="#E5D9C8"/>
+  <circle cx="200" cy="150" r="100" fill="#FFFFFF"/>
+  <circle cx="200" cy="150" r="82" fill="#EAB85E"/>
+  <circle cx="176" cy="136" r="36" fill="#F6E5C0" opacity="0.72"/>
+  <circle cx="222" cy="164" r="32" fill="#D98324" opacity="0.55"/>
+  <ellipse cx="182" cy="160" rx="14" ry="7" fill="#7A3E1D" opacity="0.5" transform="rotate(20 182 160)"/>
+  <ellipse cx="226" cy="132" rx="12" ry="6" fill="#7A3E1D" opacity="0.45" transform="rotate(-18 226 132)"/>
+  <path d="M196 142 Q208 118 222 132 Q208 148 196 142Z" fill="#4E8B45"/>
+  <circle cx="304" cy="212" r="26" fill="#FFFFFF" stroke="#E5D9C8" stroke-width="2"/>
+  <circle cx="304" cy="212" r="19" fill="#EFEAE0"/>
+  <circle cx="300" cy="208" r="3" fill="#4E8B45"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Chole bhature illustration">
+  <rect width="400" height="300" fill="#F8EFE4"/>
+  <ellipse cx="164" cy="166" rx="74" ry="52" fill="#E8B45E" transform="rotate(-12 164 166)"/>
+  <ellipse cx="164" cy="158" rx="64" ry="40" fill="#F6CA74" opacity="0.7" transform="rotate(-12 164 158)"/>
+  <circle cx="268" cy="152" r="56" fill="#FFFFFF" stroke="#E5D9C8" stroke-width="3"/>
+  <circle cx="268" cy="152" r="44" fill="#8E421B"/>
+  <circle cx="256" cy="142" r="9" fill="#B86B2F"/>
+  <circle cx="282" cy="158" r="10" fill="#B86B2F"/>
+  <circle cx="266" cy="168" r="7" fill="#C97F3A"/>
+  <circle cx="284" cy="134" r="5" fill="#5D9A52"/>
+</svg>

@@ -101,10 +101,29 @@ function deriveTitle(firstUserMessage: string): string {
   return cleaned.length <= 60 ? cleaned : `${cleaned.slice(0, 57)}...`;
 }
 
+function toPublicPendingApprovalSummary(raw: unknown) {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as StoredPendingApproval;
+  if (typeof p.expiresAt !== "string" || Date.parse(p.expiresAt) <= Date.now()) {
+    return null;
+  }
+  return {
+    round: p.round,
+    totalInr: p.totalInr,
+    expiresAt: p.expiresAt,
+    cartVersion: p.cartVersion,
+    requiresHighValueConfirmation: Boolean(p.requiresHighValueConfirmation),
+    requiresDefaultBudgetConfirmation: Boolean(p.requiresDefaultBudgetConfirmation),
+    reasons: Array.isArray(p.reasons) ? p.reasons.map(String) : [],
+    requiredNextAction: String(p.requiredNextAction ?? "CONFIRM_AND_PLACE_ORDER"),
+  };
+}
+
 function toSummaryDto(row: {
   id: string;
   title: string;
   approvalState: string;
+  pendingApprovalJson?: Record<string, unknown> | null;
   lastOrderId: string | null;
   turnNumber: number;
   version: number;
@@ -112,10 +131,17 @@ function toSummaryDto(row: {
   createdAt: Date;
   updatedAt: Date;
 }): ConversationSummaryDto {
+  const pendingApproval = toPublicPendingApprovalSummary(row.pendingApprovalJson);
   return {
     id: row.id,
     title: row.title,
-    approvalState: row.approvalState as ApprovalState,
+    approvalState:
+      !pendingApproval &&
+      (row.approvalState === "AWAITING_ORDER_APPROVAL" ||
+        row.approvalState === "AWAITING_ADDITIONAL_APPROVAL")
+        ? "IDLE"
+        : (row.approvalState as ApprovalState),
+    pendingApproval,
     lastOrderId: row.lastOrderId,
     turnNumber: row.turnNumber,
     version: row.version,
@@ -580,7 +606,11 @@ export function createInMemoryConversationStore(
     },
 
     async getConversationSummary(userId, conversationId) {
-      return { ...requireOwned(userId, conversationId).summary };
+      const rec = requireOwned(userId, conversationId);
+      return {
+        ...rec.summary,
+        pendingApproval: toPublicPendingApprovalSummary(rec.pendingApproval),
+      };
     },
 
     async getMessages(userId, conversationId, limit, offset) {

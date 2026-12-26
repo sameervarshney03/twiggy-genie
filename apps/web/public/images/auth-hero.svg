@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 960" role="img" aria-label="Warm Indian food table illustration">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2A1D16"/>
+      <stop offset="55%" stop-color="#3E2419"/>
+      <stop offset="100%" stop-color="#1E1612"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="42%" r="48%">
+      <stop offset="0%" stop-color="#F4511E" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#F4511E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="dosa" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2B84B"/>
+      <stop offset="60%" stop-color="#D9822B"/>
+      <stop offset="100%" stop-color="#A6531C"/>
+    </linearGradient>
+    <linearGradient id="curry" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E85A2A"/>
+      <stop offset="100%" stop-color="#B03016"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="960" fill="url(#bg)"/>
+  <circle cx="400" cy="410" r="370" fill="url(#glow)"/>
+  <circle cx="400" cy="460" r="245" fill="#F6EFE6" opacity="0.06"/>
+  <circle cx="400" cy="460" r="210" fill="#FAF6F0"/>
+  <circle cx="400" cy="460" r="186" fill="none" stroke="#E7DDD0" stroke-width="2"/>
+  <ellipse cx="400" cy="472" rx="145" ry="62" fill="url(#dosa)" transform="rotate(-14 400 472)"/>
+  <ellipse cx="400" cy="460" rx="142" ry="52" fill="#F4C765" opacity="0.45" transform="rotate(-14 400 460)"/>
+  <path d="M268 492 Q400 418 532 456" fill="none" stroke="#8C3E14" stroke-width="4" opacity="0.38" stroke-linecap="round"/>
+  <circle cx="536" cy="306" r="68" fill="#FAF6F0"/>
+  <circle cx="536" cy="306" r="54" fill="url(#curry)"/>
+  <circle cx="518" cy="296" r="9" fill="#FFE6C2" opacity="0.8"/>
+  <circle cx="552" cy="316" r="10" fill="#FFE6C2" opacity="0.72"/>
+  <circle cx="540" cy="288" r="6" fill="#5A9A4E"/>
+  <circle cx="246" cy="318" r="54" fill="#FAF6F0"/>
+  <circle cx="246" cy="318" r="42" fill="#639A50"/>
+  <circle cx="236" cy="308" r="6" fill="#A5D18E" opacity="0.7"/>
+  <circle cx="272" cy="642" r="58" fill="#FAF6F0"/>
+  <circle cx="272" cy="642" r="46" fill="#E8E1D6"/>
+  <circle cx="264" cy="634" r="10" fill="#F4511E" opacity="0.85"/>
+  <circle cx="282" cy="648" r="7" fill="#5D8F4C"/>
+  <circle cx="536" cy="634" r="72" fill="#FAF6F0"/>
+  <circle cx="536" cy="634" r="58" fill="#E39A3B"/>
+  <circle cx="520" cy="622" r="11" fill="#FDE4B0" opacity="0.6"/>
+  <circle cx="550" cy="644" r="10" fill="#B55B19" opacity="0.5"/>
+  <circle cx="532" cy="656" r="5" fill="#4C7D3E"/>
+  <path d="M190 190 Q218 158 242 190 Q218 202 190 190Z" fill="#7FB069" opacity="0.65"/>
+  <path d="M582 770 Q610 738 634 770 Q610 782 582 770Z" fill="#F29E4C" opacity="0.55"/>
+</svg>

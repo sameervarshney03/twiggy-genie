@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phases 1A, 1B, 2A, 2B, 2C, and 3** (workspace, Neon Drizzle schema + migrations `0000` & `0001` verified on primary & testing DBs, auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, cancellation, and authenticated remote Streamable HTTP MCP server at `/mcp`) are **implemented**. Gemini agent orchestration, SSE chat streaming, final web UI, and deployments remain **planned**.
+> **Status note:** **Phases 1A through 5A** (workspace, Neon Drizzle schema + migrations `0000`/`0001`/`0002` — `0002` on isolated testing branch pending manual prod migrate — auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, cancellation, authenticated remote Streamable HTTP MCP server at `/mcp`, persistent Gemini agent with `streamText()` SSE + `recovered_with_results` recovery, live order tracking SSE, complete Next.js 15 frontend, and isolated Playwright E2E) are **implemented**. Full 40-intent automated evaluation harness (Phase 5B) and production deployment remain **planned**.
 
 ## System Architecture (Planned End State)
 
