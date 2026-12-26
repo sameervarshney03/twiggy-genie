@@ -38,6 +38,7 @@ export {
 
 export {
   ALLERGEN_SAFETY_DISCLAIMER,
+  DISH_NAME_ALLERGEN_PATTERNS,
   GUARDRAIL_REASON_CODES,
   checkAllergenCompatibility,
   checkDietCompatibility,

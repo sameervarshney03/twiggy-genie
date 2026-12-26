@@ -33,6 +33,7 @@ import { createCartService } from "../../apps/api/src/commerce/cart-service.js";
 import { createDrizzleCatalogueRepository } from "../../apps/api/src/commerce/catalogue-repository.js";
 import { createCatalogueService } from "../../apps/api/src/commerce/catalogue-service.js";
 import { createCheckoutOrderService } from "../../apps/api/src/commerce/checkout-order-service.js";
+import { extractDishQuantityRequest } from "../../apps/api/src/agent/search-context.js";
 import { parseRuntimeEnv } from "../../apps/api/src/config/env.js";
 import { assertIsolatedTestDatabaseUrl } from "../../apps/api/src/integration/test-db-guard.js";
 import { loadOfficialEvalDataset, REPO_ROOT } from "./dataset.js";
@@ -248,7 +249,7 @@ async function runSingleOfficialIntent(params: {
   let attempts = 0;
   let retried = false;
 
-  const datasetNote =
+  let datasetNote: string | null =
     intent.id === 6 || /spice house 7/i.test(intent.text)
       ? "Official dataset inconsistency: 'Spice House 7' does not exist in data/raw/restaurants.json (only Spice House 64 and 94 exist)."
       : null;
@@ -420,38 +421,22 @@ async function runSingleOfficialIntent(params: {
 
     if (!previewObserved) {
       if (intent.expect.asks_again_above_2000) {
-        // Select an eligible dish returned by the agent (or query restaurant catalogue via user API if Turn 1 asked a question)
-        let candidate = t1.snap.recommendations.find(
-          (r) => r.dishId && typeof r.priceInr === "number",
-        );
-        if (!candidate) {
-          const restRes = await fetchJson(
-            `${apiBaseUrl}/api/restaurants?limit=10`,
-            { method: "GET", headers: { Authorization: `Bearer ${rawToken}` } },
-            15_000,
-          );
-          const rests = Array.isArray(restRes.body?.results)
-            ? (restRes.body.results as Array<Record<string, unknown>>)
-            : [];
-          for (const rest of rests) {
-            const dishes = Array.isArray(rest.sampleMatchingDishes)
-              ? (rest.sampleMatchingDishes as Array<Record<string, unknown>>)
-              : [];
-            const d = dishes.find(
-              (x) => typeof x.id === "string" && typeof x.priceInr === "number",
-            );
-            if (d) {
-              candidate = {
-                restaurantId: String(rest.id),
-                restaurantName: String(rest.name),
-                dishId: String(d.id),
-                dishName: String(d.name),
-                priceInr: Number(d.priceInr),
-              };
-              break;
-            }
-          }
-        }
+        // NEVER silently substitute an unrelated dish from the catalogue when the
+        // requested dish is unavailable in the target city! Only proceed if Turn 1
+        // returned an actual matching eligible dish.
+        const dishReq = extractDishQuantityRequest(intent.text);
+        const queryTokens = dishReq
+          ? dishReq.dishQuery
+              .toLowerCase()
+              .split(/\s+/)
+              .filter((t) => t.length >= 2)
+          : [];
+        const candidate = t1.snap.recommendations.find((r) => {
+          if (!r.dishId || typeof r.priceInr !== "number") return false;
+          if (queryTokens.length === 0) return true;
+          const nm = (r.dishName ?? "").toLowerCase();
+          return queryTokens.every((tok) => nm.includes(tok));
+        });
         if (candidate?.dishId && candidate.priceInr && candidate.priceInr > 0) {
           const qty = Math.min(50, Math.floor(2000 / candidate.priceInr) + 1);
           const addRes = await fetchJson(
@@ -468,6 +453,10 @@ async function runSingleOfficialIntent(params: {
             previewObserved = prevRes.snap.pendingApproval !== null;
             previewTotalInr = prevRes.snap.pendingApproval?.totalInr ?? null;
           }
+        } else {
+          datasetNote =
+            datasetNote ??
+            `Requested dish (${dishReq?.dishQuery ?? "high-value item"}) unavailable in ${intent.profile.city}; did not silently substitute an unrelated dish for checkout. Real >₹2,000 two-round confirmation is verified separately in supplemental check S09.`;
         }
       } else if (cartSnapshot && cartSnapshot.itemCount > 0) {
         const prevRes = await sendAgentTurn("Please preview my order.", false);

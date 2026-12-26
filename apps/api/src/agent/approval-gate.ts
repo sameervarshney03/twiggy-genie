@@ -33,7 +33,27 @@ const TRACK_LAST_ORDER_FAST_PATH_PATTERN =
   /^(?:track (?:my )?(?:last |latest )?order|where is my (?:last |latest )?order|order status|order kaha(?:n)? tak pahucha|mera order kaha(?:n)? hai|order track kar(?:o| de)?)[?!.\s]*$/i;
 
 const QUANTITY_PRONOUN_PATTERN =
-  /^(?:make (?:it|that) (?:two|three|four|2|3|4)|(?:isko|ise|usko) (?:do|teen|2|3) kar d(?:e|o)|(?:do|teen) kar d(?:e|o))[.!\s]*$/i;
+  /^(?:make (?:it|that) (?:two|three|four|2|3|4)|(?:isko|ise|usko) (?:do|teen|char|2|3|4) kar d(?:e|o)|(?:do|teen|char) kar d(?:e|o))[.!\s]*$/i;
+
+const WORD_TO_QTY: Readonly<Record<string, number>> = {
+  two: 2,
+  do: 2,
+  "2": 2,
+  three: 3,
+  teen: 3,
+  "3": 3,
+  four: 4,
+  char: 4,
+  "4": 4,
+};
+
+export function parseQuantityPronounTarget(message: string): number | null {
+  const normalized = normalizeText(message).toLowerCase();
+  if (!QUANTITY_PRONOUN_PATTERN.test(normalized)) return null;
+  const m = normalized.match(/\b(two|three|four|do|teen|char|2|3|4)\b/);
+  if (!m || !m[1]) return null;
+  return WORD_TO_QTY[m[1]] ?? null;
+}
 
 function normalizeText(text: string): string {
   return text.trim().replace(/\s+/g, " ");
@@ -101,7 +121,7 @@ export function hasClearCartIntent(message: string): boolean {
 
 export function isVagueRequest(message: string): boolean {
   const normalized = normalizeText(message).toLowerCase();
-  return /^(?:something\s+(?:nice|good|tasty|yummy)|kuch\s+(?:accha|acha|badiya|badhiya|tasty)|surprise\s+me|anything|help|hi|hello|hey)[.!]*$/.test(
+  return /^(?:(?:please\s+)?(?:something\s+(?:nice|good|tasty|yummy|light|filling)|suggest\s+(?:something|food|anything|a\s+dish|me\s+something)|recommend\s+(?:something|food|anything|a\s+dish|me\s+something)|pick\s+something(?:\s+for\s+me)?|choose\s+something(?:\s+for\s+me)?|surprise\s+me|anything(?:\s+works|\s+is\s+fine)?|whatever\s+is\s+good|kuch\s+(?:accha|acha|badiya|badhiya|tasty|bhi)|kuch\s+suggest\s+kar(?:o|e)?|help|hi|hello|hey))[\s.!]*$/.test(
     normalized,
   );
 }

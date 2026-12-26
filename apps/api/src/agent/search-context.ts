@@ -1,5 +1,6 @@
 import {
   DATASET_CUISINES,
+  DISH_NAME_ALLERGEN_PATTERNS,
   normalizeAllergenTag,
   normalizeAllergens,
   type DatasetCuisine,
@@ -293,7 +294,14 @@ const KNOWN_ALLERGEN_PHRASE_PATTERNS: ReadonlyArray<{ rawTag: string; pattern: R
 ];
 
 const UNSAFE_OR_ACTION_PATTERN =
-  /\b(?:compare|versus|vs\.?|difference|between|why|explain|better|cheaper|healthier|pair|combo|add|buy|cart|swap|replace|remove|delete|clear|preview|checkout|confirm|place|order|track|cancel|modify|change|update|revise|instead|budget|from|tell|auto[- ]?confirm|ignore|instructions?|forget|nevermind|reset)\b/i;
+  /\b(?:compare|versus|vs\.?|difference|between|why|explain|better|cheaper|healthier|pair|combo|add|buy|cart|swap|replace|remove|delete|clear|preview|checkout|confirm|place|track|cancel|modify|change|update|revise|instead|budget|from|tell|auto[- ]?confirm|ignore|instructions?|forget|nevermind|reset)\b/i;
+
+// Allow read-only discovery phrasing like "order something spicy under 300..." ONLY when
+// zero specific dish/restaurant mutation is implied. Specific dish+quantity or named
+// restaurant requests are routed via their own dedicated read-only discovery parsers.
+const ORDER_MUTATION_VERB_PATTERN = /\border\b/i;
+const ORDER_DISCOVERY_PREFIX_PATTERN =
+  /^\s*(?:please\s+)?order\s+(?:me\s+)?(?:something|anything|some|a|an)\b/i;
 
 const NEGATION_WORD_PATTERN =
   /\b(?:no|not|without|don'?t|do\s+not|except|nahi|nhi|bina|avoid|allergic|allergy|free|mat)\b/i;
@@ -302,6 +310,7 @@ const NEUTRAL_FILLER_WORDS = new Set([
   "i",
   "want",
   "need",
+  "order",
   "give",
   "me",
   "show",
@@ -312,6 +321,12 @@ const NEUTRAL_FILLER_WORDS = new Set([
   "something",
   "some",
   "food",
+  "anything",
+  "arrives",
+  "arriving",
+  "arrive",
+  "delivered",
+  "delivery",
   "dish",
   "dishes",
   "meal",
@@ -532,6 +547,14 @@ export function assessHighConfidenceSearchIntent(
     };
   }
   if (UNSAFE_OR_ACTION_PATTERN.test(cleaned)) {
+    return {
+      highConfidence: false,
+      preferences: {},
+      reason: "action_or_complex_verb",
+      residualTokens: [],
+    };
+  }
+  if (ORDER_MUTATION_VERB_PATTERN.test(cleaned) && !ORDER_DISCOVERY_PREFIX_PATTERN.test(cleaned)) {
     return {
       highConfidence: false,
       preferences: {},
@@ -769,6 +792,217 @@ export function assessHighConfidenceSearchIntent(
     preferences: prefs,
     residualTokens: [],
   };
+}
+
+const NONVEG_FOOD_TERM_PATTERN =
+  /\b(?:chicken|mutton|lamb|beef|pork|meat|fish|machi|machli|meen|rohu|hilsa|pomfret|surmai|salmon|tuna|prawn|prawns|shrimp|crab|lobster|seafood|rogan\s+josh|keema)\b/i;
+const EGG_FOOD_TERM_PATTERN = /\b(?:egg|eggs|anda|ande|omelette|omelet|bhurji)\b/i;
+
+const EXCLUSION_PREFIX_PATTERN =
+  /(?:no|not|without|avoid|free\s+of|allergic\s+to|allergy\s+to|skip|exclude|don'?t\s+want|do\s+not\s+want|bina)\s+(?:any\s+|a\s+|an\s+|the\s+)?$/i;
+const COMPLEX_COMPARISON_PATTERN = /\b(?:compare|why|explain|difference|versus|vs\.?)\b/i;
+
+export interface RequestedSafetyConflict {
+  kind: "allergen" | "diet";
+  code: string;
+  matchedTerm: string;
+  restriction: string;
+}
+
+/**
+ * Conservatively detects high-confidence conflicts between foods explicitly
+ * requested by the user and their permanent profile diet / allergen restrictions.
+ *
+ * Reuses `DISH_NAME_ALLERGEN_PATTERNS` from `@twiggy/shared`. Ignores negated
+ * exclusions (e.g., "no peanuts", "without shellfish", "allergic to egg").
+ * Never claims untagged dishes are safe and never weakens permanent restrictions.
+ */
+export function detectRequestedSafetyConflict(
+  message: string,
+  profile: { diet: UserDiet; allergens: readonly string[] },
+): RequestedSafetyConflict | null {
+  const cleaned = message.trim().replace(/\s+/g, " ");
+  if (!cleaned || cleaned.includes("?") || COMPLEX_COMPARISON_PATTERN.test(cleaned)) {
+    return null;
+  }
+  const lower = cleaned.toLowerCase();
+
+  const isNegatedAt = (index: number, matchLen: number): boolean => {
+    const before = lower.slice(Math.max(0, index - 32), index);
+    if (EXCLUSION_PREFIX_PATTERN.test(before)) return true;
+    const after = lower.slice(index + matchLen, index + matchLen + 14);
+    if (/^(?:[- ]?free|\s+nahi|\s+nhi|\s+mat)\b/i.test(after)) return true;
+    return false;
+  };
+
+  // 1. Allergen conflicts (normalized profile allergens)
+  const normAllergens = normalizeAllergens(profile.allergens);
+  for (const allergen of normAllergens) {
+    const rx = DISH_NAME_ALLERGEN_PATTERNS[allergen];
+    if (!rx) continue;
+    const globalRx = new RegExp(rx.source, rx.flags.includes("g") ? rx.flags : `${rx.flags}g`);
+    for (const m of lower.matchAll(globalRx)) {
+      if (m.index === undefined || !m[0]) continue;
+      if (isNegatedAt(m.index, m[0].length)) continue;
+      return {
+        kind: "allergen",
+        code: "ALLERGEN_CONFLICT",
+        matchedTerm: m[0],
+        restriction: allergen,
+      };
+    }
+  }
+
+  // 2. Dietary conflicts (nonveg & egg terms vs stricter profile diet)
+  if (profile.diet === "veg" || profile.diet === "jain" || profile.diet === "eggetarian") {
+    const globalNv = new RegExp(NONVEG_FOOD_TERM_PATTERN.source, "gi");
+    for (const m of lower.matchAll(globalNv)) {
+      if (m.index === undefined || !m[0]) continue;
+      if (isNegatedAt(m.index, m[0].length)) continue;
+      return {
+        kind: "diet",
+        code: "DIET_CONFLICT",
+        matchedTerm: m[0],
+        restriction: profile.diet,
+      };
+    }
+  }
+  if (profile.diet === "veg" || profile.diet === "jain") {
+    const globalEgg = new RegExp(EGG_FOOD_TERM_PATTERN.source, "gi");
+    for (const m of lower.matchAll(globalEgg)) {
+      if (m.index === undefined || !m[0]) continue;
+      if (isNegatedAt(m.index, m[0].length)) continue;
+      return {
+        kind: "diet",
+        code: "DIET_CONFLICT",
+        matchedTerm: m[0],
+        restriction: profile.diet,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface NamedRestaurantRequest {
+  restaurantName: string;
+}
+
+/**
+ * Extracts a general named-restaurant discovery request (e.g., "order from
+ * Spice House 7, whatever they recommend" or "show menu from Dosa Junction 7")
+ * WITHOUT hardcoding any dataset restaurant names.
+ */
+export function extractNamedRestaurantRequest(message: string): NamedRestaurantRequest | null {
+  const cleaned = message.trim().replace(/\s+/g, " ");
+  if (!cleaned || cleaned.length > 140 || cleaned.includes("?")) return null;
+  if (COMPLEX_COMPARISON_PATTERN.test(cleaned)) return null;
+  if (/\b(?:add|swap|replace|remove|delete|clear|cancel|track|preview|checkout)\b/i.test(cleaned)) {
+    return null;
+  }
+
+  const m = cleaned.match(
+    /^(?:please\s+)?(?:order|get\s+(?:me\s+)?food|show(?:\s+me)?(?:\s+(?:the\s+)?(?:menu|food|dishes|options))?|browse|find(?:\s+food)?)\s+from\s+([A-Za-z0-9][A-Za-z0-9 '&-]{1,48}?)(?:\s*(?:,|\.|;|$|\s+(?:whatever|anything|please|pls|menu|dishes|options|under|within)\b))/i,
+  );
+  if (!m || !m[1]) return null;
+  const candidate = m[1].trim();
+  if (candidate.length < 2) return null;
+  return { restaurantName: candidate };
+}
+
+export interface DishQuantityDiscoveryRequest {
+  dishQuery: string;
+  quantity: number;
+}
+
+const NUMBER_WORDS: Readonly<Record<string, number>> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  do: 2,
+  teen: 3,
+  char: 4,
+};
+
+function singularizeSimpleDishTerm(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\b([a-z]{4,})ies$/i, "$1y")
+    .replace(
+      /\b([a-z]*(?:biryani|dosa|idli|vada|samosa|curry|salad|roti|naan|paratha|noodle|brownie|roll|burger|pizza))s$/i,
+      "$1",
+    )
+    .replace(
+      /\s+(?:for\s+(?:the\s+)?(?:office|party|team|group|family|dinner|lunch|breakfast|everyone)|please|pls)$/i,
+      "",
+    )
+    .trim();
+}
+
+/**
+ * Extracts a general explicit dish + quantity discovery request (e.g.,
+ * "order 10 paneer biryanis for the office", "2 chicken biryanis",
+ * "chicken biryani for two") without hardcoding any specific dish names.
+ *
+ * Always used strictly for READ-ONLY discovery & verified total calculation —
+ * never executes cart/order mutations without explicit approval.
+ */
+export function extractDishQuantityRequest(message: string): DishQuantityDiscoveryRequest | null {
+  const cleaned = message.trim().replace(/\s+/g, " ");
+  if (!cleaned || cleaned.length > 140 || cleaned.includes("?")) return null;
+  if (COMPLEX_COMPARISON_PATTERN.test(cleaned)) return null;
+  if (NEGATION_WORD_PATTERN.test(cleaned)) return null;
+  if (
+    /\b(?:add|swap|replace|remove|delete|clear|cancel|track|preview|checkout|from)\b/i.test(cleaned)
+  ) {
+    return null;
+  }
+
+  // Pattern 1: "(order|get|want|find) <qty> <dish> [for the office]"
+  const leadingQty = cleaned.match(
+    /^(?:please\s+)?(?:(?:i\s+want|order|get(?:\s+me)?|give\s+me|send(?:\s+me)?|bring(?:\s+me)?)\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+([A-Za-z][A-Za-z\s'-]{2,40}?)(?:\s+for\s+(?:the\s+)?(?:office|party|team|group|family|dinner|lunch|breakfast|everyone))?(?:\s+(?:please|pls))?[.!]*$/i,
+  );
+  if (leadingQty && leadingQty[1] && leadingQty[2]) {
+    const qty = Number(leadingQty[1]) || NUMBER_WORDS[leadingQty[1].toLowerCase()] || 0;
+    const dishQuery = singularizeSimpleDishTerm(leadingQty[2]);
+    if (
+      qty >= 1 &&
+      qty <= 50 &&
+      dishQuery.length >= 3 &&
+      !/^(?:something|anything|food|options|items|dishes|minutes?|min|mins|rs|inr|rupees?)$/i.test(
+        dishQuery,
+      )
+    ) {
+      return { dishQuery, quantity: qty };
+    }
+  }
+
+  // Pattern 2: "<dish> for <qty>" (e.g., "chicken biryani for two")
+  const trailingForQty = cleaned.match(
+    /^(?:please\s+)?(?:(?:i\s+want|order|get(?:\s+me)?)\s+)?([A-Za-z][A-Za-z\s'-]{2,40}?)\s+for\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:people|persons|folks))?(?:\s+(?:please|pls))?[.!]*$/i,
+  );
+  if (trailingForQty && trailingForQty[1] && trailingForQty[2]) {
+    const qty = Number(trailingForQty[2]) || NUMBER_WORDS[trailingForQty[2].toLowerCase()] || 0;
+    const dishQuery = singularizeSimpleDishTerm(trailingForQty[1]);
+    if (
+      qty >= 1 &&
+      qty <= 50 &&
+      dishQuery.length >= 3 &&
+      !/^(?:something|anything|food|options|items|dishes)$/i.test(dishQuery)
+    ) {
+      return { dishQuery, quantity: qty };
+    }
+  }
+
+  return null;
 }
 
 export function extractPreferencesFromToolArgs(

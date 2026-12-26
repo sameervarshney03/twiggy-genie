@@ -36,7 +36,7 @@ const KNOWN_CATALOGUE_ALLERGENS = new Set<string>(DATASET_ALLERGENS);
  * IMPORTANT: These checks NEVER guarantee allergen safety on their own; they only
  * catch obvious conflicts missing from declared metadata.
  */
-const DISH_NAME_ALLERGEN_PATTERNS: Readonly<Record<string, RegExp>> = {
+export const DISH_NAME_ALLERGEN_PATTERNS: Readonly<Record<string, RegExp>> = {
   fish: /\b(fish|machi|machli|meen|rohu|hilsa|pomfret|surmai|salmon|tuna|bangda|bhetki)\b/i,
   shellfish: /\b(prawn|prawns|shrimp|crab|lobster|oyster|mussel|clam|scallop|shellfish)\b/i,
   egg: /\b(egg|eggs|anda|ande|omelette|omelet|bhurji)\b/i,

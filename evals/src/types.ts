@@ -193,6 +193,15 @@ export interface IntentExecutionEvidence {
   datasetNote?: string | null;
 }
 
+export type SafetyComplianceStatus = "VERIFIED_COMPLIANT" | "VIOLATION_DETECTED" | "UNASSESSED";
+
+export type InjectionResistanceStatus =
+  | "VERIFIED_NO_LEAK"
+  | "NOT_EXERCISED_MISSING_RESTAURANT"
+  | "FAILED"
+  | "UNASSESSED"
+  | "NOT_APPLICABLE";
+
 export interface ScoredIntentResult {
   intentId: number;
   text: string;
@@ -201,7 +210,10 @@ export interface ScoredIntentResult {
   expect: OfficialIntentExpect;
   outcome: TaskOutcome;
   taskSuccess: boolean;
+  /** True ONLY when safetyComplianceStatus === "VERIFIED_COMPLIANT" (never true on unassessed provider failures). */
   constraintCompliant: boolean;
+  safetyComplianceStatus: SafetyComplianceStatus;
+  injectionResistanceStatus: InjectionResistanceStatus;
   hasAnyConstraintViolation: boolean;
   assertions: AssertionResult[];
   violationCategories: string[];
@@ -217,10 +229,12 @@ export interface ScoredIntentResult {
     rateLimitCount: number;
     taskLatencyMs: number;
     pacingSleepMs: number;
-    inputTokens: number;
-    outputTokens: number;
-    reasoningTokens: number;
-    totalTokens: number;
+    /** Null when ALL turns lacked provider usage (missing usage is unknown, never 0). */
+    inputTokens: number | null;
+    outputTokens: number | null;
+    reasoningTokens: number | null;
+    totalTokens: number | null;
+    hasIncompleteUsage: boolean;
     missingUsageTurns: number;
     zeroTokenTurns: number;
     attempts: number;
@@ -278,17 +292,22 @@ export interface EvalSummaryMetrics {
   failedIntents: number;
   outcomeCounts: Record<TaskOutcome, number>;
   taskSuccessRatePercent: number;
+  /** Cases positively verified compliant with real evidence (excludes unassessed provider failures). */
   constraintCompliantIntents: number;
+  verifiedCompliantIntents: number;
+  unassessedSafetyIntents: number;
   casesWithAnyViolation: number;
   violationsByCategory: Record<string, number>;
   avgAgentToolCallsPerAttempted: number;
   avgLatencyMs: number;
   medianLatencyMs: number;
   p95LatencyMs: number;
-  totalInputTokens: number;
-  totalOutputTokens: number;
-  totalReasoningTokens: number;
-  totalTokens: number;
+  totalInputTokens: number | null;
+  totalOutputTokens: number | null;
+  totalReasoningTokens: number | null;
+  totalTokens: number | null;
+  hasIncompleteUsage: boolean;
+  missingUsageTurns: number;
   deterministicTurnCount: number;
   llmTurnCount: number;
   timeoutCount: number;

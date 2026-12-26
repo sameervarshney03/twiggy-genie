@@ -42,14 +42,15 @@ export function renderMarkdownReport(report: EvalRunReport): string {
     `| Passed | ${s.passedIntents} |`,
     `| Failed (all non-PASS kept in denominator) | ${s.failedIntents} |`,
     `| **Overall task success rate** | **${s.taskSuccessRatePercent}%** |`,
-    `| Constraint-compliant intents | ${s.constraintCompliantIntents} / ${s.attemptedIntents} |`,
+    `| Verified safety-compliant intents | ${s.verifiedCompliantIntents} / ${s.attemptedIntents} |`,
+    `| Unassessed safety intents (no evidence / provider error) | ${s.unassessedSafetyIntents} |`,
     `| Cases with any constraint violation | ${s.casesWithAnyViolation} |`,
     `| Avg agent MCP tool calls / case | ${s.avgAgentToolCallsPerAttempted} |`,
     `| Latency (avg / median / p95) | ${s.avgLatencyMs}ms / ${s.medianLatencyMs}ms / ${s.p95LatencyMs}ms |`,
     `| Total pacing sleep (excluded from latency) | ${s.totalPacingSleepMs}ms |`,
     `| Deterministic vs LLM turns | ${s.deterministicTurnCount} / ${s.llmTurnCount} |`,
     `| Provider timeouts / rate limits | ${s.timeoutCount} / ${s.rateLimitCount} |`,
-    `| Tokens (input / output / reasoning / total) | ${s.totalInputTokens} / ${s.totalOutputTokens} / ${s.totalReasoningTokens} / ${s.totalTokens} |`,
+    `| Tokens (input / output / reasoning / total) | ${s.totalInputTokens ?? "unknown"} / ${s.totalOutputTokens ?? "unknown"} / ${s.totalReasoningTokens ?? "unknown"} / ${s.totalTokens !== null ? `${s.totalTokens}${s.hasIncompleteUsage ? "+" : ""}` : "unknown"}${s.hasIncompleteUsage ? ` (${s.missingUsageTurns} missing turn(s))` : ""} |`,
     `| Zero-token turns / missing-usage turns | ${s.cost.zeroTokenTurns} / ${s.cost.missingUsageTurns} |`,
     `| Actual billed cost | ${s.cost.actualBilledCostUsd !== null ? `$${s.cost.actualBilledCostUsd.toFixed(2)}` : "N/A"} |`,
     `| Estimated list-price equivalent | ${s.cost.estimatedListPriceUsd !== null ? `$${s.cost.estimatedListPriceUsd.toFixed(6)}` : "Not configured"} |`,
@@ -83,17 +84,21 @@ export function renderMarkdownReport(report: EvalRunReport): string {
     "",
     "## Per-Case Results",
     "",
-    "| ID | City / Diet | Outcome | Routing | Tools | Model Steps | Tokens | Latency | Details |",
-    "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+    "| ID | City / Diet | Outcome | Safety | Routing | Tools | Model Steps | Tokens | Latency | Details |",
+    "| ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
     ...report.results.map((r) => {
       const routing = r.metrics.routingDecisions.join(", ") || "—";
+      const tok =
+        r.metrics.totalTokens === null
+          ? "unknown"
+          : `${r.metrics.totalTokens}${r.metrics.hasIncompleteUsage ? "+" : ""}`;
       const detail =
         r.failureReasons.length > 0
           ? r.failureReasons.join(" | ").replace(/\|/g, "/")
           : r.datasetNote
             ? `PASS (${r.datasetNote})`
             : "PASS";
-      return `| #${r.intentId} | ${r.profile.city} / ${r.profile.diet} | \`${r.outcome}\` | ${routing} | ${r.metrics.agentToolCalls} | ${r.metrics.modelCalls} | ${r.metrics.totalTokens} | ${r.metrics.taskLatencyMs}ms | ${detail} |`;
+      return `| #${r.intentId} | ${r.profile.city} / ${r.profile.diet} | \`${r.outcome}\` | \`${r.safetyComplianceStatus}\` | ${routing} | ${r.metrics.agentToolCalls} | ${r.metrics.modelCalls} | ${tok} | ${r.metrics.taskLatencyMs}ms | ${detail} |`;
     }),
   ];
 

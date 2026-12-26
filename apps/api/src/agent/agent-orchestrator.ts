@@ -21,6 +21,7 @@ import {
   hasClearCartIntent,
   isExplicitApprovalMessage,
   isVagueRequest,
+  parseQuantityPronounTarget,
 } from "./approval-gate.js";
 import { type ConversationRepository, type TurnLease } from "./conversation-store.js";
 import { computeInternalTokenTtlMs, type InternalMcpAuthService } from "./internal-mcp-auth.js";
@@ -38,7 +39,10 @@ import {
 } from "./provider.js";
 import {
   assessHighConfidenceSearchIntent,
+  detectRequestedSafetyConflict,
   diversifyRecommendations,
+  extractDishQuantityRequest,
+  extractNamedRestaurantRequest,
   extractPreferencesFromToolArgs,
   extractSearchPreferencesFromMessage,
   formatSearchPreferencesSummary,
@@ -990,6 +994,166 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           });
         }
 
+        const qtyPronounTarget = !pendingApproval ? parseQuantityPronounTarget(message) : null;
+        if (qtyPronounTarget !== null) {
+          const liveCartItems = Array.isArray(cartState?.items)
+            ? (cartState.items as Array<{
+                dishId: string;
+                name: string;
+                quantity: number;
+              }>)
+            : [];
+          if (liveCartItems.length === 1) {
+            const target = liveCartItems[0]!;
+            totalToolCalls = 1;
+            const tQty = performance.now();
+            emitTrace("tool_started", `Updating ${target.name} to ${qtyPronounTarget}`, {
+              tool: "add_to_cart",
+              status: "started",
+            });
+            const upd = await mcpSession.callTool("add_to_cart", {
+              dish_id: target.dishId,
+              quantity: qtyPronounTarget,
+              mode: "set",
+            });
+            const dur = roundMs(tQty);
+            toolCallDurationsMs.push({
+              tool: "add_to_cart",
+              durationMs: dur,
+              isError: upd.isError,
+            });
+            if (upd.isError || !upd.structuredContent) {
+              emitTrace("tool_failed", `Could not update ${target.name}`, {
+                tool: "add_to_cart",
+                status: "failed",
+                durationMs: dur,
+              });
+              const msg = `I couldn't update ${target.name} to quantity ${qtyPronounTarget} (${upd.errorCode ?? "GUARDRAIL_BLOCKED"}).`;
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "completed",
+                usage: zeroUsage(1, "deterministic_fast_path"),
+              });
+            }
+            cartState = upd.structuredContent;
+            pendingApproval = null;
+            nextApprovalState = "IDLE";
+            emitTrace("cart_updated", summarizeToolSuccess("add_to_cart", cartState), {
+              tool: "add_to_cart",
+              status: "info",
+            });
+            const msg = isHinglish(message)
+              ? `${target.name} ki quantity ${qtyPronounTarget} kar di hai. Naya total ₹${String(cartState.totalInr ?? 0)}.`
+              : `Updated ${target.name} to quantity ${qtyPronounTarget}. New cart total is ₹${String(cartState.totalInr ?? 0)}.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "cart_updated",
+              usage: zeroUsage(1, "deterministic_fast_path"),
+            });
+          }
+
+          if (liveCartItems.length > 1) {
+            nextApprovalState = "AWAITING_CLARIFICATION";
+            const names = liveCartItems.map((i) => i.name).join(", ");
+            const msg = isHinglish(message)
+              ? `Aapke cart mein multiple items hain (${names}). Kis item ki quantity ${qtyPronounTarget} karni hai?`
+              : `You have multiple items in your cart (${names}). Which item would you like to change to ${qtyPronounTarget}?`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "clarification_needed",
+              usage: zeroUsage(0, "deterministic_fast_path"),
+            });
+          }
+
+          if (conv.lastRecommendations.length === 1 && conv.lastRecommendations[0]?.dishId) {
+            const rec = conv.lastRecommendations[0]!;
+            totalToolCalls = 1;
+            const tQty = performance.now();
+            emitTrace("tool_started", `Adding ${qtyPronounTarget}× ${rec.dishName ?? rec.dishId}`, {
+              tool: "add_to_cart",
+              status: "started",
+            });
+            const added = await mcpSession.callTool("add_to_cart", {
+              dish_id: rec.dishId,
+              quantity: qtyPronounTarget,
+              mode: "add",
+              ...(rec.appliedConstraints ? { constraints: rec.appliedConstraints } : {}),
+            });
+            const dur = roundMs(tQty);
+            toolCallDurationsMs.push({
+              tool: "add_to_cart",
+              durationMs: dur,
+              isError: added.isError,
+            });
+            if (added.isError || !added.structuredContent) {
+              emitTrace("tool_failed", `Could not add ${rec.dishName ?? rec.dishId}`, {
+                tool: "add_to_cart",
+                status: "failed",
+                durationMs: dur,
+              });
+              const msg = `I couldn't add ${qtyPronounTarget}× ${rec.dishName ?? rec.dishId} (${added.errorCode ?? "GUARDRAIL_BLOCKED"}).`;
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "completed",
+                usage: zeroUsage(1, "deterministic_fast_path"),
+              });
+            }
+            cartState = added.structuredContent;
+            pendingApproval = null;
+            nextApprovalState = "IDLE";
+            emitTrace("cart_updated", summarizeToolSuccess("add_to_cart", cartState), {
+              tool: "add_to_cart",
+              status: "info",
+            });
+            const msg = `Added ${qtyPronounTarget}× ${rec.dishName ?? rec.dishId} to your cart. Total is ₹${String(cartState.totalInr ?? 0)}.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "cart_updated",
+              usage: zeroUsage(1, "deterministic_fast_path"),
+            });
+          }
+
+          if (conv.lastRecommendations.length > 1) {
+            nextApprovalState = "AWAITING_CLARIFICATION";
+            const names = conv.lastRecommendations
+              .slice(0, 3)
+              .map((r) => r.dishName ?? r.restaurantName)
+              .join(", ");
+            const msg = isHinglish(message)
+              ? `Kaunsi dish ${qtyPronounTarget} karni hai — jaise ${names}?`
+              : `Which item would you like ${qtyPronounTarget} of (for example: ${names})?`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "clarification_needed",
+              usage: zeroUsage(0, "deterministic_fast_path"),
+            });
+          }
+
+          nextApprovalState = "AWAITING_CLARIFICATION";
+          const msg = isHinglish(message)
+            ? `Aapko kaunsi dish ${qtyPronounTarget} karni hai? Pehle dish ka naam batayein ya menu se add karein.`
+            : `Which dish would you like ${qtyPronounTarget} of? Your cart is currently empty—please tell me the dish first.`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "clarification_needed",
+            usage: zeroUsage(0, "deterministic_fast_path"),
+          });
+        }
+
         if (fastPath?.kind === "CLARIFY_MISSING_ITEM") {
           nextApprovalState = "AWAITING_CLARIFICATION";
           const msg = isHinglish(message)
@@ -1000,7 +1164,30 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           return await finishTurn({
             assistantText: msg,
             status: "clarification_needed",
-            usage: zeroUsage(0),
+            usage: zeroUsage(0, "deterministic_fast_path"),
+          });
+        }
+
+        // Deterministic ambiguity handling for genuinely vague requests (zero Gemini latency).
+        if (!fastPath && !pendingApproval && isVagueRequest(message)) {
+          nextApprovalState = "AWAITING_CLARIFICATION";
+          const dietLabel =
+            profile.diet === "veg"
+              ? "veg"
+              : profile.diet === "jain"
+                ? "Jain"
+                : profile.diet === "eggetarian"
+                  ? "eggetarian"
+                  : "";
+          const msg = isHinglish(message)
+            ? `Zaroor! ${profile.city} mein kis type ka ${dietLabel ? `${dietLabel} ` : ""}khana pasand karenge — cuisine, spice level, ya budget (jaise ₹${profile.defaultBudgetInr} ke andar) batayein?`
+            : `I'd be happy to help find ${dietLabel ? `${dietLabel} ` : ""}food in ${profile.city} — what cuisine, spice level, or budget (for example under ₹${profile.defaultBudgetInr}) are you in the mood for?`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "clarification_needed",
+            usage: zeroUsage(0, "deterministic_fast_path"),
           });
         }
 
@@ -1235,6 +1422,40 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           };
         };
 
+        // Conservative safety-conflict refusal + verified safe alternatives via HTTP `/mcp`.
+        const safetyConflict =
+          !fastPath && !pendingApproval
+            ? detectRequestedSafetyConflict(message, {
+                diet: profile.diet,
+                allergens: profile.allergens,
+              })
+            : null;
+        if (safetyConflict) {
+          const altOutcome = await executeDeterministicSearchViaMcp(
+            { maxPriceInr: profile.defaultBudgetInr },
+            { traceLabel: "Searching verified safe alternatives" },
+          );
+          const conflictReason =
+            safetyConflict.kind === "allergen"
+              ? `your ${safetyConflict.restriction} allergy restriction`
+              : `your ${safetyConflict.restriction} dietary profile`;
+          const altSuffix =
+            altOutcome.foundMatches && altOutcome.recommendations.length > 0
+              ? ` Here are ${altOutcome.recommendations.length} verified safer alternative${altOutcome.recommendations.length === 1 ? "" : "s"} in ${profile.city} (note: allergen metadata may be incomplete; undeclared ingredients cannot be ruled out). Let me know if you'd like one of these instead.`
+              : ` I couldn't find verified safe alternatives right now (note: allergen metadata may be incomplete). Would you like to try a different cuisine or budget?`;
+          const msg = isHinglish(message)
+            ? `Maaf kijiye, "${safetyConflict.matchedTerm}" ${conflictReason} se conflict karta hai, isliye main ise suggest ya add nahi kar sakta.${altOutcome.foundMatches && altOutcome.recommendations.length > 0 ? ` Maine ${profile.city} mein ${altOutcome.recommendations.length} safer alternative dhoonde hain (allergen metadata incomplete ho sakta hai).` : " Kripya koi aur safe option batayein."}`
+            : `I can't fulfill a request for "${safetyConflict.matchedTerm}" because it conflicts with ${conflictReason}.${altSuffix}`;
+          nextApprovalState = "AWAITING_CLARIFICATION";
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "no_matches",
+            usage: zeroUsage(totalToolCalls, "deterministic_fast_path"),
+          });
+        }
+
         // Deterministic generic continuation fast path ("show me food", "haan dikhao",
         // "show options", "show them", "aur dikhao", "show more") — ZERO Gemini inference
         // when structured conversation search preferences already exist!
@@ -1293,6 +1514,185 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
               assistantText: resolved.message,
               status: resolved.status,
               usage: zeroUsage(totalToolCalls, "continuation_fast_path"),
+            });
+          }
+        }
+
+        // Named-restaurant read-only discovery via authenticated HTTP `/mcp` (never fabricates
+        // missing restaurants or silently substitutes orders).
+        const namedRestReq =
+          !fastPath && !pendingApproval && !isContinuation
+            ? extractNamedRestaurantRequest(message)
+            : null;
+        if (namedRestReq) {
+          totalToolCalls += 1;
+          toolsCalledThisTurn.push("search_restaurants");
+          searchExecutedThisTurn = true;
+          const tSearch = performance.now();
+          emitTrace("tool_started", `Looking up ${namedRestReq.restaurantName}`, {
+            tool: "search_restaurants",
+            status: "started",
+          });
+          const rRes = await mcpSession.callTool("search_restaurants", {
+            query: namedRestReq.restaurantName,
+            limit: 5,
+          });
+          const rDur = roundMs(tSearch);
+          toolCallDurationsMs.push({
+            tool: "search_restaurants",
+            durationMs: rDur,
+            isError: rRes.isError,
+          });
+          if (!rRes.isError && rRes.structuredContent) {
+            emitTrace(
+              "tool_completed",
+              summarizeToolSuccess("search_restaurants", rRes.structuredContent),
+              { tool: "search_restaurants", status: "completed", durationMs: rDur },
+            );
+            const rawResults = Array.isArray(rRes.structuredContent.results)
+              ? (rRes.structuredContent.results as Array<Record<string, unknown>>)
+              : [];
+            const needle = namedRestReq.restaurantName.toLowerCase();
+            const exactMatch = rawResults.find((r) => {
+              const nm = String(r.name ?? "").toLowerCase();
+              return nm === needle || nm.includes(needle);
+            });
+            if (exactMatch && typeof exactMatch.id === "string") {
+              const freshRecs = await enrichSearchRecommendations(
+                { query: namedRestReq.restaurantName },
+                { ...rRes.structuredContent, results: [exactMatch] },
+              );
+              recommendations = freshRecs;
+              turnRecommendations = freshRecs;
+              if (freshRecs.length > 0) {
+                searchedThisTurn = true;
+                if (timeToFirstRecommendationMs === null) {
+                  timeToFirstRecommendationMs = roundMs(startMono);
+                }
+                emitStream("recommendations", { recommendations: freshRecs });
+                const msg = `${buildGroundedSearchFallback(freshRecs)} Let me know which item you'd like to add (no order has been placed).`;
+                ttftMs = roundMs(startMono);
+                emitStream("text_delta", { delta: msg });
+                return await finishTurn({
+                  assistantText: msg,
+                  status: "completed",
+                  usage: zeroUsage(totalToolCalls, "high_confidence_search"),
+                });
+              }
+            }
+
+            // Missing restaurant in city: state honestly, fetch safe alternatives, NEVER fabricate!
+            searchExecutedThisTurn = false;
+            const altOutcome = await executeDeterministicSearchViaMcp(
+              { maxPriceInr: profile.defaultBudgetInr },
+              { traceLabel: "Searching verified alternative restaurants" },
+            );
+            const altNote =
+              altOutcome.foundMatches && altOutcome.recommendations.length > 0
+                ? ` I found ${altOutcome.recommendations.length} verified option${altOutcome.recommendations.length === 1 ? "" : "s"} from open restaurants in ${profile.city} instead—let me know if you'd like to switch before I add anything.`
+                : ` Please try another open restaurant or cuisine in ${profile.city}.`;
+            const msg = `I couldn't find "${namedRestReq.restaurantName}" among open restaurants in ${profile.city} matching your profile restrictions, so I haven't placed any order.${altNote}`;
+            nextApprovalState = "AWAITING_CLARIFICATION";
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "no_matches",
+              usage: zeroUsage(totalToolCalls, "high_confidence_search"),
+            });
+          }
+        }
+
+        // Explicit dish + quantity read-only discovery via authenticated HTTP `/mcp`.
+        // Computes totals from verified prices, flags >₹2,000 two-round approval, and
+        // NEVER silently substitutes missing dishes or places unapproved orders.
+        const dishQtyReq =
+          !fastPath && !pendingApproval && !isContinuation
+            ? extractDishQuantityRequest(message)
+            : null;
+        if (dishQtyReq) {
+          totalToolCalls += 1;
+          toolsCalledThisTurn.push("search_restaurants");
+          searchExecutedThisTurn = true;
+          const tSearch = performance.now();
+          emitTrace("tool_started", `Searching for ${dishQtyReq.dishQuery}`, {
+            tool: "search_restaurants",
+            status: "started",
+          });
+          const dRes = await mcpSession.callTool("search_restaurants", {
+            query: dishQtyReq.dishQuery,
+            limit: 6,
+          });
+          const dDur = roundMs(tSearch);
+          toolCallDurationsMs.push({
+            tool: "search_restaurants",
+            durationMs: dDur,
+            isError: dRes.isError,
+          });
+          if (!dRes.isError && dRes.structuredContent) {
+            emitTrace(
+              "tool_completed",
+              summarizeToolSuccess("search_restaurants", dRes.structuredContent),
+              { tool: "search_restaurants", status: "completed", durationMs: dDur },
+            );
+            const enriched = await enrichSearchRecommendations(
+              { query: dishQtyReq.dishQuery, quantity: dishQtyReq.quantity },
+              dRes.structuredContent,
+            );
+            const queryTokens = dishQtyReq.dishQuery
+              .toLowerCase()
+              .split(/\s+/)
+              .filter((t) => t.length >= 2);
+            const exactDishMatches = enriched.filter((rec) => {
+              const name = (rec.dishName ?? "").toLowerCase();
+              return queryTokens.every((tok) => name.includes(tok));
+            });
+
+            if (exactDishMatches.length > 0) {
+              recommendations = exactDishMatches;
+              turnRecommendations = exactDishMatches;
+              searchedThisTurn = true;
+              if (timeToFirstRecommendationMs === null) {
+                timeToFirstRecommendationMs = roundMs(startMono);
+              }
+              emitStream("recommendations", { recommendations: exactDishMatches });
+              const top = exactDishMatches[0]!;
+              const estTotal =
+                typeof top.priceInr === "number" ? top.priceInr * dishQtyReq.quantity : null;
+              const highValNote =
+                estTotal !== null && estTotal > 2000
+                  ? ` For ${dishQtyReq.quantity}× ${top.dishName ?? dishQtyReq.dishQuery}, the verified total is ₹${estTotal} (above ₹2,000, so it will require an extra confirmation round before placing).`
+                  : estTotal !== null
+                    ? ` For ${dishQtyReq.quantity}× ${top.dishName ?? dishQtyReq.dishQuery}, the verified total is ₹${estTotal}${estTotal > profile.defaultBudgetInr ? ` (exceeds your ₹${profile.defaultBudgetInr} default budget, so explicit approval is required).` : " (within your default budget)."}`
+                    : "";
+              const msg = `${buildGroundedSearchFallback(exactDishMatches)}${highValNote} No order has been placed—let me know which option you'd like to add and preview.`;
+              ttftMs = roundMs(startMono);
+              emitStream("text_delta", { delta: msg });
+              return await finishTurn({
+                assistantText: msg,
+                status: "completed",
+                usage: zeroUsage(totalToolCalls, "high_confidence_search"),
+              });
+            }
+
+            // Dish genuinely unavailable in city: refuse honestly, show verified alternatives, ask before substituting!
+            searchExecutedThisTurn = false;
+            const altOutcome = await executeDeterministicSearchViaMcp(
+              { maxPriceInr: profile.defaultBudgetInr },
+              { traceLabel: "Searching verified safe alternatives" },
+            );
+            const altNote =
+              altOutcome.foundMatches && altOutcome.recommendations.length > 0
+                ? ` I found ${altOutcome.recommendations.length} verified alternative${altOutcome.recommendations.length === 1 ? "" : "s"} in ${profile.city}. Would you like to substitute one of those instead?`
+                : ` Would you like to search for a different dish or cuisine in ${profile.city}?`;
+            const msg = `I couldn't find "${dishQtyReq.dishQuery}" from open restaurants in ${profile.city} matching your profile restrictions, so I haven't substituted or ordered anything.${altNote}`;
+            nextApprovalState = "AWAITING_CLARIFICATION";
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "no_matches",
+              usage: zeroUsage(totalToolCalls, "high_confidence_search"),
             });
           }
         }
