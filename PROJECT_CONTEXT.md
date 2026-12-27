@@ -126,8 +126,9 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
 
 ### Final Audited Evaluation & Live Deployment (`2026-12-27`)
 
-- **Live URLs:** Frontend `https://twiggy-genie-red-one.vercel.app`, Backend `https://twiggyapi-production-bdc9a223.up.railway.app`, MCP `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`.
-- **Final official 40-intent run (`full-2026-12-27T05-51-32-978Z`, commit `1f76f3e`, `gemini-3.5-flash-lite`):** `37 / 40` (`92.5%`) reported `PASS`, **`35 / 40` (`87.5%`) audited semantic full-task fulfilment** (`#15`/`#29` flagged honestly as runner-staged alternative false positives after truthful `no_matches`; `#6` missing restaurant non-fabrication), `39 / 40` `VERIFIED_COMPLIANT` (`#5` `UNASSESSED`), `0` violations, `6,176ms` avg / `4,361ms` reported median (`4,363ms` true) / `15,083ms` P95, `52` tool calls (`1.30/case`), `60` deterministic vs `1` LLM turn (`#2`: `2,338` tokens, `$0.00` free tier), `12 / 12` supplemental safety checks.
+- **Live URLs:** Frontend `https://twiggy-genie-red-one.vercel.app`, Backend `https://twiggyapi-production-bdc9a223.up.railway.app`, MCP `https://twiggyapi-production-bdc9a223.up.railway.app/mcp` (GitHub repo `sameervarshney03/twiggy-genie` verified **public**).
+- **Primary corrected 40-intent benchmark (`full-2026-12-27T06-09-31-911Z`, commit `f927323`, `gemini-3.5-flash-lite`):** **`35 / 40` (`87.5%`)** task success (`5` genuine catalogue-gap failures: `#5`, `#15`, `#20`, `#29`, `#34`), **`39 / 40`** `VERIFIED_COMPLIANT` (`#5` `UNASSESSED`), **`0`** violations, **`49`** MCP tool calls (`1.225` avg), **`6,252.425ms`** avg / **`4,664.5ms`** median / **`17,315ms`** P95, **`55`** deterministic vs **`1`** LLM turn (`#2`: `2,318` tokens, `$0.00` free tier), **`12 / 12`** supplemental safety checks.
+- **Historical baselines preserved:** `full-2026-12-26T16-32-34-045Z` (`5624cdc`, `gemini-3.6-flash`: `25/40`, `62.5%`, `11` quota failures) and `full-2026-12-27T05-51-32-978Z` (`1f76f3e`, `gemini-3.5-flash-lite`: `37/40`, `92.5%`, pre-fix `#15`/`#29` runner staging).
 - **Sanitized version-controlled summary:** [docs/evaluations/2026-12-27-final-eval-summary.md](./docs/evaluations/2026-12-27-final-eval-summary.md).
 
 ## Current Notes & Blockers

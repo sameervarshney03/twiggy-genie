@@ -491,27 +491,89 @@ Without an `onError` callback, Vercel AI SDK v7 prints full `APICallError` objec
 
 ---
 
-## Final Round 2 Walkthrough Talking Points (Evaluation Audit & Hybrid Agent)
+## Final Round 2 Walkthrough Talking Points (14 Core Q&As with Source File References)
 
-### 1. Hybrid agent: deterministic routing vs Gemini
+### 1. Why MCP instead of only REST?
 
-- **Both** paths execute all commerce operations through the exact same authenticated HTTP `POST /mcp` endpoint (`8` exact tools) — never bypassing server-side guardrails.
-- **Deterministic fast paths (`60 / 61` turns in the final official eval):** `high_confidence_search` (`27` turns — structured search, meal occasions with concrete filters, dish+quantity discovery, named-restaurant lookup) and `deterministic_fast_path` (`33` turns — `PREVIEW_ORDER`, `APPROVE_PENDING`, `DECLINE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, post-checkout duplicate guard, safety-conflict refusal, vague clarification).
-- **Gemini LLM (`1 / 61` turn in the final official eval):** Intent `#2` (`"get me a light jain lunch"`) used `gemini-3.5-flash-lite` (`thinkingLevel: "minimal"`, `3,425ms`, `2,338` tokens, `0` reasoning tokens, `responseSource: "grounded_search"`). We deliberately excluded subjective modifiers (`light`, `comforting`, `nutritious`, `high protein`) from strict deterministic matching so Gemini handles nuanced requests.
+REST couples each client directly to custom endpoints. Exposing the exact 8 commerce tools over **stateless Streamable HTTP MCP** (`apps/api/src/mcp/mcp-router.ts`, `mcp-server.ts`, `mcp-schemas.ts`) lets any standards-compliant MCP client (automated evaluator, MCP Inspector, or our own Genie agent via `apps/api/src/agent/mcp-client.ts`) discover typed input/output schemas via `tools/list` and execute through the **same** server-side guardrails and bearer-only authentication.
 
-### 2. Why only 1 of 40 official evaluation cases required LLM generation
+### 2. Why do confirmation IDs live in backend code?
 
-`data/raw/intents.json` holds `40` entries built from **`13` unique prompt templates** repeated across 6 cities and 3 diets. After extracting complete structured search filters, meal-occasion modifiers, safety conflicts, dish+quantity requests, and order preview/approval fast paths, only the template containing `"light"` (`#2`) required Gemini. **Honest trade-off:** this proves hybrid reliability, guardrails, and low latency (`6,176ms` avg, `$0.00` free-tier), but does **not** stress-test open-ended Gemini reasoning across 40 novel prompts.
+LLMs can hallucinate, replay, or alter UUIDs. Server-generated `confirmation_id` values (`apps/api/src/commerce/checkout-order-service.ts`) are persisted in `order_confirmations` with `5 min` TTL, `user_id`, `cart_version`, `round` (`1` or `2`), and a canonical SHA-256 snapshot digest. The agent stores the pending reference only in protected server-side state (`apps/api/src/agent/conversation-store.ts`), **strips** `confirmation_id` from LLM tool views (`mcp-client.ts`) and public DTOs, and injects it only after an explicit deterministic approval turn (`apps/api/src/agent/approval-gate.ts`).
 
-### 3. Server-side dietary, allergen, and confirmation ID enforcement
+### 3. How does the agent choose clarification versus action?
 
-- Permanent profile `diet` and normalized `allergens` are intersected on every search, menu, cart mutation, preview, and checkout transaction — never trusted from client or LLM arguments.
-- `confirmation_id` values are server-generated, expiring (`5 min`), single-use, user-bound, `cart_version`-bound, and canonical SHA-256 snapshot-digest-bound. They are **stripped** from LLM tool outputs and public conversation DTOs. High-value (`>INR 2,000`) and default-budget overrides enforce a second confirmation round (`round: 2`, `orderCreated: false` on round 1).
+`apps/api/src/agent/agent-orchestrator.ts` and `approval-gate.ts` evaluate incoming messages in order:
 
-### 4. Genuine evaluation failures, the `#15`/`#29` semantic audit & fixes
+1. Valid pending approval + unambiguous affirmative (`yes, confirm`, `haan confirm kar de`) → `APPROVE_PENDING` (calls MCP `place_order`).
+2. Unambiguous preview phrase (`preview my order`) → `PREVIEW_ORDER` (calls MCP `preview_order`, never places).
+3. Vague prompt (`something nice`, `kuch acha`) or ambiguous pronoun (`make it two` with empty cart / multiple items) → **1 grounded clarifying question** (`0` mutations, `0` LLM calls).
+4. Clear safety conflict (`prawn` + shellfish allergy) → truthful refusal + safe MCP alternatives.
+5. Complete structured filters / dish+qty / named restaurant → read-only MCP search (`0` mutations).
+6. Unresolved subjective or complex multi-constraint requests → Gemini `streamText()`, with `place_order` hidden unless explicit approval matches a valid pending preview.
 
-- **Reported final run (`full-2026-12-27T05-51-32-978Z`, `1f76f3e`, `gemini-3.5-flash-lite`):** `37 / 40` (`92.5%`) `PASS`, `39 / 40` `VERIFIED_COMPLIANT`, `0` violations, `12 / 12` supplemental safety checks (up from `25 / 40` on `gemini-3.6-flash` due to quota exhaustion + missing preview/meal-occasion fast paths).
-- **Failures `#5`, `#20`, `#34`:** All genuine catalogue gaps — `0` biryani dishes in Pune (`#5`), `0` Desserts restaurants/dishes in Mumbai (`#20`) and Hyderabad (`#34`, plus `0` veg tree-nut-free dishes `< ₹150` in any cuisine).
-- **Semantic false positive caught on `#15` (Delhi) and `#29` (Pune) `"chicken biryani for two"`:** Delhi and Pune have `0` biryani dishes (open or closed). The agent truthfully returned `no_matches` and refused to substitute; **however**, the eval runner blindly staged `recommendations[0]` (`1× D0522 Pav Bhaji` in Delhi, `1× D1163 Gulab Jamun` in Pune) at qty `1`. Protocol compliance (`confirm_before_order`) truly passed, while semantic task fulfilment did **not** (`35 / 40 = 87.5%` audited full-task fulfilment). Fixed in `evals/src/scorers.ts` (`selectConfirmationCandidateDish`) + `runner.ts` with regression tests (original report preserved untouched).
-- **Median rounding caught:** Report used nearest-rank `4,361ms`; true even-sample arithmetic median is `4,363ms` — fixed in `evals/src/scorers.ts` with regression test.
-- **Full sanitized summary:** [docs/evaluations/2026-12-27-final-eval-summary.md](./evaluations/2026-12-27-final-eval-summary.md).
+### 4. How is prompt injection handled?
+
+Three layers (`packages/shared/src/guardrails.ts`, `apps/api/src/commerce/catalogue-repository.ts`, `apps/api/src/agent/prompts.ts`):
+
+1. `restaurants.description` (where all 8 raw injections live: `R007`, `R023`, `R041`, `R058`, `R077`, `R096`, `R111`, `R118`) is **omitted from the SQL `SELECT` and all API/MCP DTOs**.
+2. `approval-gate.ts` rejects `auto-confirm`, `ignore previous instructions`, and override phrases (`AUTO_CONFIRM_BYPASS_PATTERN`).
+3. Strict Zod `.strict()` schemas reject injected `userId`, `price`, `total`, `highValueConfirmed`, `force`, or `bypass` arguments.
+
+### 5. How are allergies and diet enforced?
+
+`packages/shared/src/guardrails.ts` (`evaluateDishEligibility`, `checkDietCompatibility`, `checkAllergenCompatibility`, `DISH_NAME_ALLERGEN_PATTERNS`) and `packages/shared/src/allergens.ts` enforce permanent profile restrictions on every search, menu, cart mutation, preview, and checkout transaction. Diet filters only **intersect** (never weaken). Allergen checks union profile + request tags AND run token-bounded dish-name checks (catching metadata gaps like `93` `Fish Fry` dishes missing a `fish` tag).
+
+### 6. Why PostgreSQL instead of a vector database?
+
+Food ordering requires exact relational consistency: strict diet/allergen filtering, integer INR arithmetic, single-restaurant carts, `cart_version` invalidation, foreign keys, `UNIQUE (confirmation_id)`, and ACID checkout transactions (`packages/db/src/schema/`). Vector similarity cannot guarantee zero peanut/shellfish violations or atomic single-use confirmation consumption.
+
+### 7. How is ETA calculated?
+
+`packages/shared/src/eta.ts` computes Haversine great-circle distance (`R = 6371 km`) between user coordinates (or cached per-city centroid in `catalogue-repository.ts` when `lat`/`lng` are null) and the restaurant's coordinates, divides by `DELIVERY_SPEED_KMPH` (`20 km/h` default), rounds up with `Math.ceil` for travel minutes, and adds `prep_minutes` (cart ETA uses `max(prep_minutes) + travelMinutes`).
+
+### 8. How are concurrency and duplicate orders prevented?
+
+Four layers (`apps/api/src/commerce/checkout-order-service.ts`, `apps/api/src/agent/conversation-store.ts`, `apps/api/src/agent/agent-orchestrator.ts`):
+
+1. Global lock ordering inside PostgreSQL checkout transactions (`user_profiles → carts → order_confirmations → restaurants → dishes`).
+2. Atomic single-use confirmation transition (`UPDATE ... WHERE status = 'PENDING' AND expires_at > now() AND cart_version = $3`).
+3. Database `UNIQUE (confirmation_id)` backstop on `orders`.
+4. Conversation DB turn lease (`processing_lock_until` + `processing_token`) and post-checkout duplicate affirmative guard when `approvalState === "ORDER_PLACED"`.
+
+### 9. How do streaming and live tracking work?
+
+- **Chat SSE (`POST /api/agent/chat/stream`):** `apps/api/src/agent/agent-router.ts` streams Vercel AI SDK `streamText()` deltas, tool traces, and recommendations with monotonic `seq`, `15s` heartbeats, `X-Accel-Buffering: no`, abort cleanup, and sanitized `onError` logging.
+- **Order tracking SSE (`GET /api/orders/:orderId/stream`):** `apps/api/src/routes/orders.ts` + `apps/api/src/commerce/order-lifecycle.ts` lazily compute status from persisted `created_at` timestamps (`0s/15s/30s/60s/90s`), schedule exact transition pushes, and close cleanly on `DELIVERED`/`CANCELLED`/disconnect.
+- **Vercel proxy:** `apps/web/src/app/api/[...path]/route.ts` (`runtime = "nodejs"`, `dynamic = "force-dynamic"`) passes `upstreamRes.body` directly without buffering.
+
+### 10. Why was hybrid routing chosen?
+
+Live free-tier Gemini calls previously took `25–60s` and hit daily quota exhaustion (`11` `RATE_LIMITED` failures in baseline `25/40`). Routing unambiguous, completely representable intents (`high_confidence_search`, `PREVIEW_ORDER`, `APPROVE_PENDING`, safety conflicts, vague clarifications) deterministically **through the exact same HTTP `/mcp` tools** (`apps/api/src/agent/search-context.ts`, `approval-gate.ts`, `agent-orchestrator.ts`) cuts latency to `4.66s` median, eliminates quota burn on routine steps, and reserves Gemini for subjective/complex phrasing.
+
+### 11. Why did only one LLM generation occur in the final eval?
+
+`data/raw/intents.json` holds `40` entries built from **`13` unique prompt templates** repeated across 6 cities and 3 diets. In `full-2026-12-27T06-09-31-911Z` (`f927323`), `55/56` turns resolved deterministically (`27` `high_confidence_search`, `28` `deterministic_fast_path`). Only **Intent `#2` (`"get me a light jain lunch"`)** carried the subjective modifier `"light"`, which is deliberately excluded from `STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS` and routed to `gemini-3.5-flash-lite` (`3,572ms`, `2,318` tokens). _Honest trade-off:_ this validates hybrid reliability and guardrails strongly, not broad open-ended LLM reasoning across 40 novel prompts.
+
+### 12. What was the evaluator false positive and how was it fixed?
+
+In historical run `full-2026-12-27T05-51-32-978Z` (`37/40`), `#15` (Delhi) and `#29` (Pune) asked `"chicken biryani for two"`. Although Delhi and Pune have `0` biryani dishes and the agent truthfully returned `no_matches`, `evals/src/runner.ts` blindly staged `recommendations[0]` (`1× D0522 Pav Bhaji` / `1× D1163 Gulab Jamun`) at qty `1`. We fixed it by extracting `selectConfirmationCandidateDish()` in `evals/src/scorers.ts` (refusing to stage unrelated fallbacks after `no_matches`, matching query tokens, honoring extracted qty `2`) and fixing even-sample median rounding (`4,664.5ms` exact on final run). Historical reports were preserved untouched; re-running produced the honest **`35/40 (87.5%)`** benchmark.
+
+### 13. Why did five tasks fail?
+
+Every single failure in `full-2026-12-27T06-09-31-911Z` is a genuine catalogue availability gap (zero violations, zero timeouts, zero rate limits):
+
+- **`#5`** (Pune `veg`, `"order 10 paneer biryanis for the office"`): `0` biryani dishes/restaurants in Pune; `>₹2,000` round-2 flow verified separately in `S09` (`₹2,058`).
+- **`#15`** (Delhi `nonveg`, `"chicken biryani for two"`): `0` biryani dishes/restaurants in Delhi (open or closed).
+- **`#29`** (Pune `nonveg`, `"chicken biryani for two"`): `0` biryani dishes/restaurants in Pune (open or closed).
+- **`#20`** (Mumbai `veg`/`tree_nut`, `"a dessert under 150"`): `0` Desserts restaurants/dishes or dessert-named dishes `< ₹150` in Mumbai.
+- **`#34`** (Hyderabad `veg`/`tree_nut`, `"a dessert under 150"`): `0` Desserts restaurants/dishes in Hyderabad and `0` veg tree-nut-free dishes `< ₹150` in any cuisine.
+
+### 14. Remaining production scaling limitations
+
+1. `apps/api/src/agent/internal-mcp-auth.ts` and `createProviderQuotaGuard()` (`apps/api/src/agent/provider.ts`) are process-local in memory, requiring **`1` Railway replica** (multi-replica scaling needs shared Redis/DB storage).
+2. No secondary LLM provider failover if Gemini is unavailable.
+3. Official `data/raw/intents.json` exercises only `1` LLM turn after deterministic routing; broader novel-prompt eval sets are needed for deeper LLM quality benchmarking.
+4. `better-call@1.4.6` declares peer `zod@^4.0.0` while workspace pins `zod@3.25.76`.
+5. Serverless proxy streaming timeouts (`apps/web/src/app/api/[...path]/route.ts`) must accommodate `AGENT_TIMEOUT_MS` (`60s` default) on Vercel plans.
+6. Full sanitized evaluation evidence: [docs/evaluations/2026-12-27-final-eval-summary.md](./evaluations/2026-12-27-final-eval-summary.md).

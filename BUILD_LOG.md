@@ -339,3 +339,20 @@ Chronological log of actual completed work and executed verification commands. O
 - Fixed both general reusable defects in `evals/src/scorers.ts` + `evals/src/runner.ts` (`selectConfirmationCandidateDish()` refuses to stage unrelated dishes after `no_matches` and honors extracted quantities; even-sample arithmetic median for `p === 50`) with regression tests in `evals/src/scorers.test.ts`.
 - Created sanitized version-controlled evaluation summary: `docs/evaluations/2026-12-27-final-eval-summary.md`.
 - Updated `README.md`, `ARCHITECTURE.md`, `docs/WALKTHROUGH_PREP.md`, `docs/DEPLOYMENT.md` (actual live Vercel/Railway/MCP URLs), `PROJECT_CONTEXT.md`, `BUILD_LOG.md`, and `AI_USAGE.md`.
+
+## 2026-12-27 (IST) — Final Submission Readiness Audit (`35/40 = 87.5%` Corrected Run)
+
+- Independently verified `eval-results/report-full-2026-12-27T06-09-31-911Z.json` (commit `f927323`, clean, `gemini-3.5-flash-lite`, `thinkingLevel: "minimal"`):
+  - `40/40` attempted/completed, **`35/40` (`87.5%`) `PASS`**, `5` genuine catalogue-gap failures (`#5`, `#15`, `#20`, `#29`, `#34`), **`39/40` `VERIFIED_COMPLIANT`**, `1` `UNASSESSED` (`#5`), **`0` violations**, **`12/12` supplemental safety checks**.
+  - `49` MCP tool calls (`1.225` avg), `6,252.425ms` avg / `4,664.5ms` median / `17,315ms` P95 latency (`0ms` pacing), `55` deterministic / `1` LLM turn (`#2`: `2,296` in / `22` out / `0` reas / `2,318` total tokens, `$0.00` free tier, `0` missing-usage turns).
+- Audited Git history (`17` commits across `2026-12-23` through `2026-12-27` IST, public GitHub repo `sameervarshney03/twiggy-genie`, only `.env.example` tracked among `.env*`) and scanned all `390` file diffs with custom regex scanner (`gitleaks`/`trufflehog`/`detect-secrets` unavailable locally): **`0` real secrets found** (all `21` URL hits verified as test fixtures or doc placeholders).
+- Updated `README.md` (full submission requirements + live URLs + M1–M6/G1–G3/bonus matrix + Windows/Linux setup + MCP Inspector), `docs/evaluations/2026-12-27-final-eval-summary.md`, `ARCHITECTURE.md`, `docs/WALKTHROUGH_PREP.md` (14 code-grounded Q&As), `PROJECT_CONTEXT.md`, `BUILD_LOG.md`, and `AI_USAGE.md`.
+- Final verification results (zero live Gemini requests, zero prod DB mutations):
+  - `pnpm format:check`: passed (`All matched files use Prettier code style!`).
+  - `pnpm lint`: passed (0 errors, 0 warnings).
+  - `pnpm typecheck`: passed across all 4 workspace packages.
+  - `pnpm test`: **17 test files passed, 208/208 offline tests passed** (`6.08s`).
+  - `pnpm eval:validate`: valid (`40` intents, `120` restaurants, `3,000` dishes, exact SHA-256 hashes).
+  - `pnpm build`: passed across all 4 workspace packages (`apps/web` dynamic `ƒ /api/[...path]`).
+  - `pnpm test:integration` (isolated Neon testing branch): **6 test files passed, 18/18 live tests passed** (`158.95s`).
+  - `pnpm test:e2e` (Playwright, mock LLM + isolated Neon testing branch): **2/2 passed** (`1.7m`).
