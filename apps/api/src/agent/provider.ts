@@ -85,9 +85,76 @@ export class GeminiProviderError extends Error {
   }
 }
 
+export const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const MIN_COOLDOWN_SECONDS = 10;
+const MAX_COOLDOWN_SECONDS = 24 * 60 * 60;
+
+export interface ActiveQuotaCooldown {
+  reason: "QUOTA_EXHAUSTED";
+  retryAfterSeconds: number;
+  cooldownUntilIso: string;
+}
+
+export interface ProviderQuotaGuard {
+  getActiveCooldown(): ActiveQuotaCooldown | null;
+  recordError(err: GeminiProviderError): void;
+  clear(): void;
+}
+
+/**
+ * Lightweight process-local cooldown guard for confirmed Gemini daily quota
+ * exhaustion (`QUOTA_EXHAUSTED`).
+ *
+ * Intentionally does NOT trip on temporary RPM limits (`RATE_LIMITED`) or
+ * transient `503` outages (`PROVIDER_UNAVAILABLE`), so normal retries recover
+ * quickly while daily exhaustion avoids pointless repeated calls.
+ */
+export function createProviderQuotaGuard(options?: {
+  defaultCooldownMs?: number;
+  now?: () => number;
+}): ProviderQuotaGuard {
+  const defaultCooldownMs = options?.defaultCooldownMs ?? DEFAULT_QUOTA_COOLDOWN_MS;
+  const nowFn = options?.now ?? (() => Date.now());
+  let cooldownUntilMs: number | null = null;
+
+  return {
+    getActiveCooldown() {
+      if (cooldownUntilMs === null) return null;
+      const remainingMs = cooldownUntilMs - nowFn();
+      if (remainingMs <= 0) {
+        cooldownUntilMs = null;
+        return null;
+      }
+      return {
+        reason: "QUOTA_EXHAUSTED",
+        retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1000)),
+        cooldownUntilIso: new Date(cooldownUntilMs).toISOString(),
+      };
+    },
+    recordError(err) {
+      if (err.code !== "QUOTA_EXHAUSTED") {
+        return;
+      }
+      const rawSeconds =
+        typeof err.retryAfterSeconds === "number" && Number.isFinite(err.retryAfterSeconds)
+          ? err.retryAfterSeconds
+          : Math.ceil(defaultCooldownMs / 1000);
+      const clampedSeconds = Math.min(
+        MAX_COOLDOWN_SECONDS,
+        Math.max(MIN_COOLDOWN_SECONDS, Math.ceil(rawSeconds)),
+      );
+      cooldownUntilMs = nowFn() + clampedSeconds * 1000;
+    },
+    clear() {
+      cooldownUntilMs = null;
+    },
+  };
+}
+
 export function scrubSecrets(text: string): string {
   return text
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]")
+    .replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, "[REDACTED_DB_URL]")
     .replace(/key=[0-9A-Za-z_-]+/gi, "key=[REDACTED]")
     .replace(/x-goog-api-key[:=]\s*\S+/gi, "x-goog-api-key=[REDACTED]")
     .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
@@ -145,7 +212,11 @@ function unwrapNestedError(err: unknown): {
       if (!responseBodySnippet && typeof obj.responseBody === "string") {
         try {
           const parsed = JSON.parse(obj.responseBody) as {
-            error?: { status?: string; message?: string };
+            error?: {
+              status?: string;
+              message?: string;
+              details?: Array<{ retryDelay?: string; "@type"?: string }>;
+            };
           };
           const errStatus = parsed.error?.status;
           const errMsg = parsed.error?.message;
@@ -153,6 +224,20 @@ function unwrapNestedError(err: unknown): {
             responseBodySnippet = scrubSecrets(
               [errStatus, errMsg].filter(Boolean).join(": "),
             ).slice(0, 220);
+          }
+          if (!retryAfterSeconds && Array.isArray(parsed.error?.details)) {
+            for (const detail of parsed.error.details) {
+              if (typeof detail?.retryDelay === "string") {
+                const dm = detail.retryDelay.match(/^(\d+(?:\.\d+)?)s$/i);
+                if (dm && dm[1]) {
+                  const secs = Math.ceil(Number(dm[1]));
+                  if (Number.isFinite(secs) && secs > 0) {
+                    retryAfterSeconds = secs;
+                    break;
+                  }
+                }
+              }
+            }
           }
         } catch {
           responseBodySnippet = null;
@@ -247,8 +332,10 @@ export function classifyProviderError(
   }
 
   if (
-    /quota|resource_exhausted|exceeded your current quota|daily limit/i.test(msg) &&
-    !/per[- ]minute|\brpm\b/i.test(msg)
+    /quota|resource_exhausted|exceeded your current quota|daily limit|per[- ]?day|perday/i.test(
+      msg,
+    ) &&
+    !/per[- ]minute|perminute|\brpm\b/i.test(msg)
   ) {
     return new GeminiProviderError(
       "QUOTA_EXHAUSTED",

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { type ApprovalState, type McpToolName, type SseEventEnvelope } from "@twiggy/shared";
 import { isStepCount, jsonSchema, streamText, tool, type LanguageModel, type ToolSet } from "ai";
+import { type Logger } from "pino";
 import { type ProfileService } from "../auth/profile-service.js";
 import { HttpError } from "../middleware/error-handler.js";
 import {
@@ -34,8 +35,10 @@ import { TWIGGY_GENIE_SYSTEM_PROMPT, buildDynamicContext } from "./prompts.js";
 import {
   buildGeminiProviderOptions,
   classifyProviderError,
+  createProviderQuotaGuard,
   normalizeAgentUsage,
   type GeminiThinkingLevel,
+  type ProviderQuotaGuard,
 } from "./provider.js";
 import {
   assessHighConfidenceSearchIntent,
@@ -66,6 +69,8 @@ export interface AgentOrchestratorDeps {
   profileService: ProfileService;
   conversationRepo: ConversationRepository;
   mcpClientFactory?: McpClientFactory;
+  quotaGuard?: ProviderQuotaGuard;
+  logger?: Pick<Logger, "warn" | "error" | "info">;
   config?: Partial<AgentConfig>;
   now?: () => Date;
 }
@@ -389,6 +394,8 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
     ...deps.config,
   };
   const mcpClientFactory = deps.mcpClientFactory ?? createSdkMcpClientSession;
+  const quotaGuard = deps.quotaGuard ?? createProviderQuotaGuard();
+  const logger = deps.logger;
   const now = deps.now ?? (() => new Date());
 
   return {
@@ -901,6 +908,167 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             assistantText: msg,
             status: "completed",
             usage: zeroUsage(0),
+          });
+        }
+
+        // Guard against repeated explicit affirmative messages after a completed checkout
+        // so users never accidentally create duplicate orders or spend a Gemini call.
+        if (
+          !hasValidPendingApproval &&
+          conv.approvalState === "ORDER_PLACED" &&
+          currentCartItemCount === 0 &&
+          conv.lastOrderId &&
+          !hasAutoConfirmBypassAttempt(message) &&
+          isExplicitApprovalMessage(message)
+        ) {
+          nextApprovalState = "ORDER_PLACED";
+          const msg = isHinglish(message)
+            ? `Aapka order pehle hi place ho chuka hai (ID: ${conv.lastOrderId}). Koi duplicate order create nahi kiya gaya. Agar status track karna ho toh "track my order" bol sakte hain.`
+            : `Your order has already been placed (ID: ${conv.lastOrderId}). No duplicate order was created. Say "track my order" to check its status or search for something new.`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "completed",
+            usage: zeroUsage(0),
+          });
+        }
+
+        if (fastPath?.kind === "PREVIEW_ORDER") {
+          if (currentCartItemCount === 0) {
+            const msg =
+              conv.approvalState === "ORDER_PLACED" && conv.lastOrderId
+                ? isHinglish(message)
+                  ? `Aapka cart abhi khaali hai—aapka pichhla order (${conv.lastOrderId}) pehle hi place ho chuka hai. Status dekhne ke liye "track my order" bolein.`
+                  : `Your cart is currently empty because your last order (${conv.lastOrderId}) has already been placed. Say "track my order" to check its status.`
+                : isHinglish(message)
+                  ? "Aapka cart abhi khaali hai—preview ke liye pehle koi dish add karein."
+                  : "Your cart is currently empty, so there is no order to preview yet. Add a dish first and then ask me to preview your order.";
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(1),
+            });
+          }
+
+          totalToolCalls = 1;
+          toolsCalledThisTurn.push("preview_order");
+          const tPrev = performance.now();
+          emitTrace("tool_started", "Preparing your order preview", {
+            tool: "preview_order",
+            status: "started",
+          });
+          const pRes = await mcpSession.callTool("preview_order", {});
+          const pDur = roundMs(tPrev);
+          toolCallDurationsMs.push({
+            tool: "preview_order",
+            durationMs: pDur,
+            isError: pRes.isError,
+          });
+
+          if (pRes.isError || !pRes.structuredContent) {
+            toolExecutionFailures += 1;
+            emitTrace("tool_failed", `Could not preview order (${pRes.errorCode ?? "ERROR"})`, {
+              tool: "preview_order",
+              status: "failed",
+              durationMs: pDur,
+            });
+            pendingApproval = null;
+            nextApprovalState = "IDLE";
+            const msg = isHinglish(message)
+              ? `Order preview abhi generate nahi ho paaya (${pRes.errorCode ?? "ERROR"}). Kripya cart check karke phir se try karein.`
+              : `I couldn't prepare your order preview right now (${pRes.errorCode ?? "ERROR"}). Please review your cart and try again.`;
+            ttftMs = roundMs(startMono);
+            emitStream("text_delta", { delta: msg });
+            return await finishTurn({
+              assistantText: msg,
+              status: "completed",
+              usage: zeroUsage(1),
+            });
+          }
+
+          const p = pRes.structuredContent;
+          emitTrace("tool_completed", summarizeToolSuccess("preview_order", p), {
+            tool: "preview_order",
+            status: "completed",
+            durationMs: pDur,
+          });
+
+          const totalInr = Number(p.totalInr ?? 0);
+          const confirmationId = typeof p.confirmation_id === "string" ? p.confirmation_id : "";
+          const previewCart = (p.cart ?? cartState ?? {}) as Record<string, unknown>;
+          if (p.cart && typeof p.cart === "object") {
+            cartState = previewCart;
+          }
+
+          if (confirmationId) {
+            const pCartVersion =
+              typeof previewCart.cartVersion === "number"
+                ? previewCart.cartVersion
+                : (currentCartVersion ?? 1);
+            pendingApproval = {
+              confirmationId,
+              userId,
+              conversationId: conv.id,
+              cartVersion: pCartVersion,
+              round: 1,
+              totalInr,
+              expiresAt: String(p.expiresAt ?? now().toISOString()),
+              previewTurnNumber: currentTurnNumber,
+              requiresHighValueConfirmation: totalInr > 2000,
+              requiresDefaultBudgetConfirmation: totalInr > profile.defaultBudgetInr,
+              reasons: Array.isArray(p.reasons) ? p.reasons.map(String) : [],
+              requiredNextAction: String(p.requiredNextAction ?? "EXPLICIT_USER_CONFIRMATION"),
+            };
+            nextApprovalState = "AWAITING_ORDER_APPROVAL";
+            approvalRequiredThisTurn = true;
+            emitTrace("approval_required", `Waiting for user approval (₹${totalInr})`, {
+              tool: "preview_order",
+              status: "info",
+            });
+          }
+
+          const previewItems = Array.isArray(previewCart.items)
+            ? (previewCart.items as Array<{
+                name?: string;
+                quantity?: number;
+                lineSubtotalInr?: number;
+              }>)
+            : [];
+          const itemsLine =
+            previewItems.length > 0
+              ? previewItems
+                  .map(
+                    (i) => `${i.quantity ?? 1}× ${i.name ?? "item"} (₹${i.lineSubtotalInr ?? 0})`,
+                  )
+                  .join(", ")
+              : `${currentCartItemCount} item${currentCartItemCount === 1 ? "" : "s"}`;
+          const restName =
+            typeof (previewCart.restaurant as { name?: string } | null)?.name === "string"
+              ? (previewCart.restaurant as { name: string }).name
+              : null;
+          const extraNotes: string[] = [];
+          if (totalInr > 2000) {
+            extraNotes.push(
+              "Because the total is above ₹2,000, a second confirmation round will be required before placing the order.",
+            );
+          } else if (totalInr > profile.defaultBudgetInr) {
+            extraNotes.push(
+              `This exceeds your default budget of ₹${profile.defaultBudgetInr}, so explicit approval is required.`,
+            );
+          }
+          const extraSuffix = extraNotes.length > 0 ? ` ${extraNotes.join(" ")}` : "";
+          const msg = isHinglish(message)
+            ? `Order preview ready hai${restName ? ` (${restName})` : ""}: ${itemsLine}. Total ₹${totalInr}.${extraSuffix} Order place karne ke liye "haan confirm kar de" reply karein. Abhi order place nahi hua hai.`
+            : `Here is your order preview${restName ? ` from ${restName}` : ""}: ${itemsLine}. Total is ₹${totalInr}.${extraSuffix} Reply "confirm" to place the order—no order has been placed yet.`;
+          ttftMs = roundMs(startMono);
+          emitStream("text_delta", { delta: msg });
+          return await finishTurn({
+            assistantText: msg,
+            status: "approval_required",
+            usage: zeroUsage(1),
           });
         }
 
@@ -2195,6 +2363,49 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           unhandledStreamPartTypes: [...unhandledParts].slice(0, 10),
         });
 
+        // Check process-local Gemini daily quota cooldown BEFORE calling streamText.
+        // All deterministic fast paths and high-confidence searches above remain active.
+        const activeQuotaCooldown = quotaGuard.getActiveCooldown();
+        if (activeQuotaCooldown) {
+          const retryLabel =
+            activeQuotaCooldown.retryAfterSeconds >= 120
+              ? `~${Math.ceil(activeQuotaCooldown.retryAfterSeconds / 60)} min`
+              : `~${activeQuotaCooldown.retryAfterSeconds}s`;
+          const msg = isHinglish(message)
+            ? `AI assistant ka free-tier daily quota abhi temporarily exhausted hai (cooldown ${retryLabel}). Aap abhi bhi specific cuisine/diet/budget searches (jaise "spicy veg under 300"), "view cart", "preview my order", aur "track my order" use kar sakte hain.`
+            : `The AI assistant's free-tier daily quota is temporarily exhausted (cooling down for ${retryLabel}). You can still run supported searches (for example "spicy veg under 300" or "vegetarian dinner without dairy under 350"), view your cart, preview/confirm your order, and track your order.`;
+          emitStream("error", {
+            code: "QUOTA_EXHAUSTED",
+            message: msg,
+          });
+          return await finishTurn({
+            assistantText: msg,
+            status: "rate_limited",
+            usage: {
+              ...normalizeAgentUsage({
+                modelId: deps.modelId,
+                toolCallCount: totalToolCalls,
+                modelStepCount: 0,
+              }),
+              fallbackUsed: true,
+              responseSource: "recovery_fallback",
+              routingDecision: "llm",
+            },
+            errorDiagnostic: {
+              code: "QUOTA_EXHAUSTED",
+              category: "quota_cooldown",
+              httpStatus: 429,
+              sdkErrorClass: null,
+              retryAfterSeconds: activeQuotaCooldown.retryAfterSeconds,
+              abortSource: "none",
+              failedStep: null,
+              elapsedMs: 0,
+              finishReason: null,
+              sanitizedDetail: "Skipped provider call during active daily quota cooldown.",
+            },
+          });
+        }
+
         emitStream("agent_status", { status: "thinking" });
 
         try {
@@ -2208,6 +2419,25 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             maxOutputTokens: cfg.maxOutputTokens,
             maxRetries: 0,
             abortSignal: combinedSignal,
+            onError: ({ error }) => {
+              const streamErr = classifyProviderError(error, deps.modelId, {
+                elapsedMs: roundMs(lastStepStart),
+                failedStep: modelStepIndex + 1,
+                abortSource: abortSignal?.aborted
+                  ? "client_abort"
+                  : timeoutSignal.aborted
+                    ? "timeout"
+                    : "none",
+              });
+              logger?.warn(
+                {
+                  diagnostic: streamErr.diagnostic,
+                  modelId: deps.modelId,
+                  turnId,
+                },
+                "LLM stream error",
+              );
+            },
             onStepFinish: () => {
               const nowMono = performance.now();
               modelStepDurationsMs.push(roundMs(lastStepStart, nowMono));
@@ -2283,6 +2513,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
           const finalUsage = await Promise.resolve(streamResult.totalUsage).catch(() => undefined);
           const steps = await Promise.resolve(streamResult.steps).catch(() => []);
           const effectiveStepCount = steps.length || modelStepIndex;
+          quotaGuard.clear();
 
           // If Gemini emitted empty output with 0 tool calls and the request can be
           // safely represented (continuation or high-confidence search), recover via MCP!
@@ -2411,6 +2642,7 @@ export function createAgentOrchestrator(deps: AgentOrchestratorDeps): AgentOrche
             failedStep: modelStepIndex + 1,
             abortSource,
           });
+          quotaGuard.recordError(classified);
           const streamDiagnostics = buildStreamDiagnostics(modelStepIndex);
 
           if (mutatedThisTurn) {

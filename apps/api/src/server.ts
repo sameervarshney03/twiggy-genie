@@ -78,6 +78,7 @@ const agentOrchestrator = createAgentOrchestrator({
   internalMcpAuth,
   profileService,
   conversationRepo,
+  logger,
   config: {
     maxSteps: env.AGENT_MAX_STEPS,
     maxToolCalls: env.AGENT_MAX_TOOL_CALLS,
@@ -144,9 +145,17 @@ function shutdown(signal: string): void {
   });
 }
 
-server.listen(env.PORT, () => {
+server.listen(env.PORT, "0.0.0.0", () => {
   logger.info(
-    { port: env.PORT, env: env.NODE_ENV, webOrigin: env.WEB_ORIGIN, mcpEndpoint: "/mcp" },
+    {
+      port: env.PORT,
+      host: "0.0.0.0",
+      env: env.NODE_ENV,
+      webOrigin: env.WEB_ORIGIN,
+      mcpUrl: env.MCP_SERVER_URL,
+      trustProxyHops: env.TRUST_PROXY_HOPS,
+      mcpEndpoint: "/mcp",
+    },
     "twiggy-api listening",
   );
 });

@@ -18,7 +18,9 @@ Implemented and verified so far:
 - **Playwright E2E test suite (`tests/e2e/twiggy-genie.spec.ts`)** running against an isolated mock-LLM API server + isolated Neon testing branch with desktop/tablet/mobile/dark-mode screenshot capture
 
 > **Primary DB Migration Status (verified read-only):** All 3 migrations (`0000`, `0001`, and `0002_late_drax.sql`) and all **15** tables are applied on `DATABASE_URL`. Deployment guide: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
-> **Not yet implemented:** Full 40-intent automated evaluation harness (Phase 5B), voice features, and deployment.
+> **Latest Official 40-Intent Evaluation Baseline (pre-fix, `5624cdc`):** `25 / 40` (`62.5%`) passed, `15` failed (`11` Gemini daily free-tier quota exhaustion, `1` provider timeout, `3` missing catalogue availability), `34 / 40` verified constraint-compliant, `0` recorded violations, `12 / 12` supplemental safety checks. (Gemini daily quota was exhausted, so no new live Gemini eval was run after the pre-deployment fixes.)
+> **Pre-Deployment Hardening Complete:** Deterministic `PREVIEW_ORDER` fast path + duplicate-approval guard, meal-occasion contextual search modifiers (preserving subjective modifiers for Gemini), process-local daily quota cooldown, hardened same-origin Next.js API proxy (`/api/[...path]`), Railway `TRUST_PROXY_HOPS` / `0.0.0.0` bind / auto-derived loopback `MCP_SERVER_URL`, and sanitized structured error logging (`streamText({ onError })`, expanded Pino redaction, sanitized error handler).
+> **Remaining Before Launch:** Deploy backend (Railway, `1` replica) + frontend (Vercel) per [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md), verify Incognito login/logout and SSE streaming in production, and re-run live 40-intent eval once Gemini daily quota resets.
 
 ## Prerequisites
 

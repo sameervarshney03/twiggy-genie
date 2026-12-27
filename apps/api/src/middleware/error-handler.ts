@@ -1,6 +1,7 @@
 import type { ApiErrorResponse } from "@twiggy/shared";
 import type { NextFunction, Request, Response } from "express";
 import type { Logger } from "pino";
+import { sanitizeErrorForLog } from "../config/logger.js";
 
 export class HttpError extends Error {
   public readonly statusCode: number;
@@ -54,10 +55,10 @@ export function createErrorHandler(logger: Logger, isProduction: boolean) {
       return;
     }
 
-    const message = err instanceof Error ? err.message : "Unexpected server error";
+    const sanitized = sanitizeErrorForLog(err);
     logger.error(
       {
-        err: isProduction ? { name: err instanceof Error ? err.name : "Error", message } : err,
+        err: sanitized,
         method: req.method,
         path: req.path,
       },
@@ -67,7 +68,7 @@ export function createErrorHandler(logger: Logger, isProduction: boolean) {
     res.status(500).json({
       error: {
         code: "INTERNAL_SERVER_ERROR",
-        message: isProduction ? "An internal server error occurred." : message,
+        message: isProduction ? "An internal server error occurred." : sanitized.message,
       },
     });
   };

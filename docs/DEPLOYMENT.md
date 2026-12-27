@@ -1,54 +1,55 @@
 # Deployment Guide — Twiggy Genie
 
-Production configuration guide for deploying Twiggy Genie as a two-service modular monolith (**Next.js frontend on Vercel** + **Express 4 API / remote MCP server on Railway or any Node.js `>= 22` host**) backed by **Neon PostgreSQL**.
+Production configuration guide for deploying Twiggy Genie as a two-service modular monolith (**Next.js 15 frontend on Vercel** + **Express 4 API / remote MCP server on Railway**) backed by **Neon PostgreSQL**.
 
 > **Current Primary Database Migration Status (verified read-only):**
-> All **3** Drizzle migrations (`0000_married_jack_murdock.sql`, `0001_low_electro.sql`, and **`0002_late_drax.sql`**) are **already applied** on the primary Neon database (`15` public tables verified: `account`, `cart_items`, `carts`, `conversation_messages`, `conversations`, `dishes`, `eval_tokens`, `order_confirmations`, `order_items`, `orders`, `restaurants`, `session`, `user`, `user_profiles`, `verification`). Do **not** re-run destructive resets or regenerate already-applied migrations.
+> All **3** Drizzle migrations (`0000_married_jack_murdock.sql`, `0001_low_electro.sql`, and **`0002_late_drax.sql`**) are **already applied** on the primary Neon database (`15` public tables verified: `account`, `cart_items`, `carts`, `conversation_messages`, `conversations`, `dishes`, `eval_tokens`, `order_confirmations`, `order_items`, `orders`, `restaurants`, `session`, `user`, `user_profiles`, `verification`). Do **not** run destructive resets, re-seed production unnecessarily, or regenerate already-applied migrations.
 
 ---
 
 ## 1. Architecture Overview
 
-| Component                | Host                                 | Entrypoint / Endpoint                           |
-| ------------------------ | ------------------------------------ | ----------------------------------------------- |
-| Frontend (`@twiggy/web`) | Vercel                               | Next.js 15 App Router                           |
-| Backend (`@twiggy/api`)  | Railway (or Render / Fly.io Node 22) | Express 4 REST + Better Auth + `/mcp` + SSE     |
-| Database (`@twiggy/db`)  | Neon PostgreSQL                      | Pooled (`DATABASE_URL`) + Direct (`DIRECT_URL`) |
+| Component                | Host                                | Entrypoint / Endpoint                              |
+| ------------------------ | ----------------------------------- | -------------------------------------------------- |
+| Frontend (`@twiggy/web`) | Vercel                              | Next.js 15 App Router + same-origin `/api/*` proxy |
+| Backend (`@twiggy/api`)  | Railway (Node `>= 22`, `1` replica) | Express 4 REST + Better Auth + `/mcp` + SSE        |
+| Database (`@twiggy/db`)  | Neon PostgreSQL                     | Pooled (`DATABASE_URL`) + Direct (`DIRECT_URL`)    |
+
+- **Browser traffic:** `https://<app>.vercel.app` → same-origin `/api/*` Route Handler (`apps/web/src/app/api/[...path]/route.ts`) → server-only `API_UPSTREAM_URL` on Railway.
+- **External MCP / evaluator traffic:** Hits Railway directly at `POST https://<api>.up.railway.app/api/eval/token` and `POST https://<api>.up.railway.app/mcp` with `Authorization: Bearer <token>`. The Next.js proxy intentionally blocks `/api/mcp`.
 
 ---
 
 ## 2. Backend Hosting (`apps/api` — Railway)
 
-### Build & Start Commands (from repo root)
+### Build & Start Configuration (from repo root)
 
+- **Root Directory:** `/` (repo root — required so workspace packages resolve)
 - **Install:** `pnpm install --frozen-lockfile`
 - **Build:** `pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/db build && pnpm --filter @twiggy/api build`
-- **Start:** `pnpm --filter @twiggy/api start` (runs `node dist/server.js`, binds `process.env.PORT`)
+- **Start:** `pnpm --filter @twiggy/api start` (runs `node dist/server.js`, binds `0.0.0.0` on `process.env.PORT`)
 - **Health check:** `GET /health` → `200 { "status": "ok", "service": "twiggy-api" }`
+- **Replicas:** **`1`** (required because `internal-mcp-auth.ts` and the daily Gemini quota cooldown are process-local in memory)
 
-### Required Environment Variables
+### Environment Variables (Railway)
 
-| Variable                       | Example / Requirement                                                                                  |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `NODE_ENV`                     | `production`                                                                                           |
-| `PORT`                         | Provided by host (defaults to `4000`)                                                                  |
-| `DATABASE_URL`                 | Neon pooled connection string (`?sslmode=verify-full` recommended)                                     |
-| `DIRECT_URL`                   | Neon direct/unpooled connection string (used for migrations only)                                      |
-| `BETTER_AUTH_SECRET`           | Random secret `>= 32` characters (`openssl rand -hex 32`)                                              |
-| `BETTER_AUTH_URL`              | Public HTTPS URL of the backend (e.g. `https://api.example.com`)                                       |
-| `WEB_ORIGIN`                   | Exact public HTTPS origin of the frontend (e.g. `https://app.example.com`) — **no trailing slash**     |
-| `AUTH_COOKIE_SAME_SITE`        | `lax` (recommended with same-site subdomain or proxy)                                                  |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | Server-side Gemini API key (never expose to frontend)                                                  |
-| `GEMINI_MODEL`                 | Explicit model ID (e.g. `gemini-3.6-flash`; note `env.ts` fallback is `gemini-2.5-flash`)              |
-| `GEMINI_THINKING_LEVEL`        | `minimal`                                                                                              |
-| `MCP_SERVER_URL`               | Self-loop URL to backend `/mcp` (e.g. `http://127.0.0.1:${PORT}/mcp` or `https://api.example.com/mcp`) |
-| `LOG_LEVEL`                    | `info`                                                                                                 |
+| Variable                       | Example / Placeholder                                                                  | Notes                                                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                     | `production`                                                                           | Enables secure cookies & defaults `TRUST_PROXY_HOPS=1`                                                     |
+| `DATABASE_URL`                 | `postgresql://<user>:<pass>@<host>-pooler.<region>.aws.neon.tech/<db>?sslmode=require` | Neon pooled runtime URL                                                                                    |
+| `DIRECT_URL`                   | `postgresql://<user>:<pass>@<host>.<region>.aws.neon.tech/<db>?sslmode=require`        | Neon direct/unpooled URL (manual migrations only)                                                          |
+| `BETTER_AUTH_SECRET`           | `<random-hex-min-32-chars>`                                                            | Generate with `openssl rand -hex 32`                                                                       |
+| `BETTER_AUTH_URL`              | `https://<api>.up.railway.app`                                                         | Public HTTPS URL of Railway API (no trailing slash)                                                        |
+| `WEB_ORIGIN`                   | `https://<app>.vercel.app`                                                             | Exact public HTTPS origin of Vercel app (no trailing slash)                                                |
+| `AUTH_COOKIE_SAME_SITE`        | `lax`                                                                                  | Safe & Incognito-compatible with the same-origin Next.js proxy                                             |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | `<your-gemini-api-key>`                                                                | Server-side only                                                                                           |
+| `GEMINI_MODEL`                 | `gemini-3.6-flash`                                                                     | Explicit override (`env.ts` fallback is `gemini-2.5-flash`)                                                |
+| `GEMINI_THINKING_LEVEL`        | `minimal`                                                                              | Avoids excess thinking latency/tokens                                                                      |
+| `TRUST_PROXY_HOPS`             | `1`                                                                                    | Optional override (defaults to `1` in `production`, `0` in dev/test; never set blindly to `true`)          |
+| `MCP_SERVER_URL`               | _(omit)_                                                                               | Omit to auto-derive `http://127.0.0.1:<PORT>/mcp` from runtime `PORT`. Literal `${PORT}` is rejected!      |
+| `LOG_LEVEL`                    | `info`                                                                                 | Structured Pino logs with redacted secrets, prompts, `requestBodyValues`, `responseBody`, and auth/cookies |
 
-_(Optional tunables: `EVAL_TOKEN_TTL_SECONDS`, `EVAL_TOKEN_RATE_LIMIT_PER_MIN`, `AGENT_MAX_STEPS`, `AGENT_MAX_TOOL_CALLS`, `AGENT_MAX_OUTPUT_TOKENS`, `AGENT_TIMEOUT_MS`, `AGENT_RATE_LIMIT_PER_MIN`, `DELIVERY_SPEED_KMPH`, `CONFIRMATION_TTL_SECONDS`.)_
-
-### Internal MCP Credential Scaling Note
-
-`internal-mcp-auth.ts` stores short-lived SHA-256 hashed internal MCP tokens in memory (revoked in `finally` at turn end). This works safely on a **single backend instance**. If you horizontally scale `apps/api` to multiple replicas behind a load balancer, either pin `MCP_SERVER_URL` to `http://127.0.0.1:${PORT}/mcp` (recommended — loops back to the same process with zero extra network hop!) or move internal tokens to shared storage.
+_(Do **not** set `PORT` manually on Railway — Railway injects it at runtime.)_
 
 ---
 
@@ -56,64 +57,66 @@ _(Optional tunables: `EVAL_TOKEN_TTL_SECONDS`, `EVAL_TOKEN_RATE_LIMIT_PER_MIN`, 
 
 ### Project Settings
 
-- **Root Directory:** `apps/web` (or repo root with pnpm filter)
-- **Install Command:** `pnpm install --frozen-lockfile`
-- **Build Command:** `pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/web build`
+- **Root Directory:** `apps/web`
 - **Framework Preset:** Next.js
+- **Install Command:** `pnpm install --frozen-lockfile` (run from repo root if Vercel monorepo auto-detection is enabled)
+- **Build Command:** `pnpm --filter @twiggy/shared build && pnpm --filter @twiggy/web build`
 
-### Required Environment Variables
+### Environment Variables (Vercel)
 
-| Variable              | Value                                                                           |
-| --------------------- | ------------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_API_URL` | Public HTTPS URL of the API (or same-site proxy origin) — **no trailing slash** |
+| Variable           | Example / Placeholder          | Notes                                                                                              |
+| ------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `API_UPSTREAM_URL` | `https://<api>.up.railway.app` | **Server-only** upstream URL read by `apps/web/src/app/api/[...path]/route.ts` (no trailing slash) |
+| `WEB_ORIGIN`       | `https://<app>.vercel.app`     | Optional explicit CSRF origin allowlist for state-changing proxied requests                        |
 
+> **Leave `NEXT_PUBLIC_API_URL` UNSET on Vercel** so the browser uses same-origin `/api/*` requests through the Next.js Route Handler proxy.
 > Never configure `DATABASE_URL`, `DIRECT_URL`, `BETTER_AUTH_SECRET`, or `GOOGLE_GENERATIVE_AI_API_KEY` on Vercel.
 
 ---
 
-## 4. Cookies, CORS & Same-Site Strategy (Critical!)
+## 4. Cookies, CORS & Same-Origin Proxy Strategy
 
-Better Auth uses `HttpOnly; Secure; SameSite=Lax` cookies (`credentials: "include"`). Across unrelated domains (`*.vercel.app` ↔ `*.up.railway.app`), modern browsers treat cookies as third-party and block them.
+Across unrelated public suffixes (`*.vercel.app` ↔ `*.up.railway.app`), modern browsers (especially Incognito) block third-party cookies. Twiggy Genie solves this cleanly with a **hardened same-origin Next.js Route Handler proxy** (`apps/web/src/app/api/[...path]/route.ts`):
 
-**Recommended Option A — Custom Subdomains on One Domain (Best for SSE + Cookies):**
+- **Allowlisted prefixes only:** `auth`, `profile`, `restaurants`, `dishes`, `cart`, `orders`, `conversations`, `agent`, `eval` (blocks `/api/mcp` and arbitrary URLs — no open proxy).
+- **CSRF / Origin preservation:** Validates `Origin` on state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) against the frontend host or `WEB_ORIGIN`, and forwards the validated `Origin` to Railway so Better Auth's `trustedOrigins` and Express CORS remain enforced.
+- **Cookie preservation:** Forwards `Cookie` upstream and returns each `Set-Cookie` header individually via `headers.getSetCookie()`, storing host-only `HttpOnly; Secure; SameSite=Lax` cookies on the Vercel origin.
+- **SSE streaming:** Uses `runtime = "nodejs"` + `dynamic = "force-dynamic"`, streams `upstreamRes.body` directly without buffering or caching, and sets `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, and `X-Accel-Buffering: no`.
+- **Fail-closed:** In `production`, missing/invalid `API_UPSTREAM_URL` returns `503` without leaking internal details.
 
-- Frontend: `https://twiggy.yourdomain.com`
-- Backend: `https://api.twiggy.yourdomain.com`
-- Set `WEB_ORIGIN=https://twiggy.yourdomain.com`, `BETTER_AUTH_URL=https://api.twiggy.yourdomain.com`, `NEXT_PUBLIC_API_URL=https://api.twiggy.yourdomain.com`, and `AUTH_COOKIE_SAME_SITE=lax`.
-
-**Option B — Vercel Rewrite Proxy (if no custom domain):**
-
-- Add a rewrite in `apps/web/next.config.ts` forwarding `/api/:path*` to `https://<backend-host>/api/:path*`.
-- **Caveat:** Standard serverless proxy timeouts can clip long-running SSE streams (`POST /api/agent/chat/stream`, `GET /api/orders/:orderId/stream`). Verify streaming flush behavior before using a proxy in production.
-
-**Option C — Cross-Site Fallback (least strict):**
-
-- Only if Options A and B are unavailable: set `AUTH_COOKIE_SAME_SITE=none` (requires HTTPS; `secure: true` is automatically enabled when `NODE_ENV=production`).
+> **Verification status:** Same-origin proxy behavior, cookie forwarding, Origin validation, allowlist blocking, and SSE pass-through are verified locally via automated unit tests (`tests/proxy/same-origin-proxy.test.ts`). **Production Incognito login/logout must still be verified manually after deploying to Vercel + Railway.**
 
 ---
 
-## 5. SSE Streaming Proxy Compatibility
+## 5. SSE Streaming & Proxy Compatibility
 
-The backend already sets:
-
-- `Content-Type: text/event-stream; charset=utf-8`
-- `Cache-Control: no-cache, no-transform`
-- `Connection: keep-alive`
-- `X-Accel-Buffering: no`
-- Periodic `: heartbeat\n\n` every `15s`
-
-Ensure any reverse proxy/CDN in front of `apps/api`:
-
-1. Disables response buffering for `/api/agent/chat/stream` and `/api/orders/*/stream`.
-2. Sets read/idle timeout `>= 90s` (above `AGENT_TIMEOUT_MS` default `60s`).
-3. Preserves `Authorization` header on `POST /mcp` and `POST /api/eval/token`.
+- Backend sets `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, `X-Accel-Buffering: no`, and sends `: heartbeat\n\n` every `15s`.
+- Ensure Railway / Vercel function timeout covers `AGENT_TIMEOUT_MS` (`60s` default; recommend `>= 90s` read timeout).
+- Verify Vercel Hobby/Pro serverless streaming timeout limits during post-deployment smoke tests for `POST /api/agent/chat/stream` and `GET /api/orders/:orderId/stream`.
 
 ---
 
-## 6. Hackathon Evaluator Contract Verification
+## 6. Post-Deployment Smoke Checks (Windows PowerShell)
 
-After deploying, verify these immutable endpoints:
+Replace `<API>` with your Railway URL and `<APP>` with your Vercel URL:
 
-1. `GET <API>/health` → `200`
-2. `POST <API>/api/eval/token` with `{ "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500 }` → `201 { "token": "..." }`
-3. `POST <API>/mcp` with `Authorization: Bearer <token>` and JSON-RPC `tools/list` → returns exact 8 tool names: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+```powershell
+# 1. Backend health
+Invoke-RestMethod "<API>/health"
+
+# 2. Mint an isolated evaluator token (official contract)
+$tok = (Invoke-RestMethod -Method Post -Uri "<API>/api/eval/token" `
+  -ContentType "application/json" `
+  -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}').token
+
+# 3. Verify remote MCP tool discovery (exact 8 tools)
+Invoke-RestMethod -Method Post -Uri "<API>/mcp" `
+  -Headers @{ Authorization = "Bearer $tok"; Accept = "application/json, text/event-stream" } `
+  -ContentType "application/json" `
+  -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+
+# 4. Verify frontend loads and same-origin proxy rejects untrusted Origin
+Invoke-WebRequest "<APP>/" -UseBasicParsing | Select-Object StatusCode
+```
+
+5. **Manual Incognito check (required):** Open an Incognito browser window at `<APP>`, sign up/sign in, reload the page to confirm the session persists, send `"spicy veg under 300"`, preview and verify cart state, then sign out.

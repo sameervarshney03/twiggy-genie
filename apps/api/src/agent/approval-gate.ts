@@ -32,6 +32,9 @@ const VIEW_CART_FAST_PATH_PATTERN =
 const TRACK_LAST_ORDER_FAST_PATH_PATTERN =
   /^(?:track (?:my )?(?:last |latest )?order|where is my (?:last |latest )?order|order status|order kaha(?:n)? tak pahucha|mera order kaha(?:n)? hai|order track kar(?:o| de)?)[?!.\s]*$/i;
 
+const PREVIEW_ORDER_FAST_PATH_PATTERN =
+  /^(?:please\s+)?(?:(?:preview|review)\s+(?:my\s+|the\s+)?order|(?:checkout|order)\s+preview|(?:show(?:\s+me)?\s+)?(?:my\s+)?order\s+summary|mera\s+order\s+(?:dikha(?:o)?|preview(?:\s+kar(?:o| de)?)?)|order\s+preview\s+kar(?:o| de)?)(?:\s+please)?[.\s!]*$/i;
+
 const QUANTITY_PRONOUN_PATTERN =
   /^(?:make (?:it|that) (?:two|three|four|2|3|4)|(?:isko|ise|usko) (?:do|teen|char|2|3|4) kar d(?:e|o)|(?:do|teen|char) kar d(?:e|o))[.!\s]*$/i;
 
@@ -130,9 +133,35 @@ export function isQuantityPronounRequest(message: string): boolean {
   return QUANTITY_PRONOUN_PATTERN.test(normalizeText(message));
 }
 
+/**
+ * Returns true ONLY when the user's latest message is an unambiguous,
+ * standalone request to preview/review their cart before checkout, with no
+ * negations, conditions, edits, questions, or auto-confirm bypass attempts.
+ */
+export function isExplicitPreviewOrderMessage(message: string): boolean {
+  const normalized = normalizeText(message);
+  if (!normalized || normalized.length > 80) {
+    return false;
+  }
+  if (normalized.includes("?")) {
+    return false;
+  }
+  if (AUTO_CONFIRM_BYPASS_PATTERN.test(normalized)) {
+    return false;
+  }
+  if (NEGATION_PATTERN.test(normalized)) {
+    return false;
+  }
+  if (EDIT_OR_CONDITION_PATTERN.test(normalized)) {
+    return false;
+  }
+  return PREVIEW_ORDER_FAST_PATH_PATTERN.test(normalized);
+}
+
 export type DeterministicFastPath =
   | { kind: "APPROVE_PENDING" }
   | { kind: "DECLINE_PENDING" }
+  | { kind: "PREVIEW_ORDER" }
   | { kind: "VIEW_CART" }
   | { kind: "TRACK_LAST_ORDER" }
   | { kind: "CLARIFY_MISSING_ITEM" }
@@ -157,6 +186,10 @@ export function detectDeterministicFastPath(params: {
     if (isExplicitDeclineMessage(message)) {
       return { kind: "DECLINE_PENDING" };
     }
+  }
+
+  if (isExplicitPreviewOrderMessage(message)) {
+    return { kind: "PREVIEW_ORDER" };
   }
 
   if (VIEW_CART_FAST_PATH_PATTERN.test(normalizeText(message))) {

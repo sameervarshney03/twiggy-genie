@@ -5,6 +5,10 @@ const baseEnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   WEB_ORIGIN: z.string().url().default("http://localhost:3000"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+  TRUST_PROXY_HOPS: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.coerce.number().int().min(0).max(5).optional(),
+  ),
   EVAL_TOKEN_TTL_SECONDS: z.coerce
     .number()
     .int()
@@ -32,14 +36,22 @@ const baseEnvSchema = z.object({
     (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
     z.enum(["minimal", "low", "medium", "high"]).default("minimal"),
   ),
-  MCP_SERVER_URL: z
-    .string()
-    .url()
-    .refine(
-      (value) => value.startsWith("http://") || value.startsWith("https://"),
-      "MCP_SERVER_URL must use http:// or https:// scheme",
-    )
-    .default("http://localhost:4000/mcp"),
+  MCP_SERVER_URL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z
+      .string()
+      .trim()
+      .url("MCP_SERVER_URL must be a valid URL (do not use unexpanded ${PORT} placeholders)")
+      .refine(
+        (value) => !value.includes("${") && !value.includes("%7B"),
+        "MCP_SERVER_URL must not contain unexpanded placeholders like ${PORT}; omit it to auto-derive http://127.0.0.1:<PORT>/mcp.",
+      )
+      .refine(
+        (value) => value.startsWith("http://") || value.startsWith("https://"),
+        "MCP_SERVER_URL must use http:// or https:// scheme",
+      )
+      .optional(),
+  ),
   AGENT_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(5),
   AGENT_MAX_TOOL_CALLS: z.coerce.number().int().min(1).max(20).default(8),
   AGENT_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(64).max(4096).default(1024),
@@ -62,8 +74,31 @@ const runtimeEnvSchema = baseEnvSchema.extend({
   BETTER_AUTH_URL: z.string().url().default("http://localhost:4000"),
 });
 
-export type AppEnv = z.infer<typeof baseEnvSchema>;
-export type RuntimeEnv = z.infer<typeof runtimeEnvSchema>;
+type RawAppEnv = z.infer<typeof baseEnvSchema>;
+type RawRuntimeEnv = z.infer<typeof runtimeEnvSchema>;
+
+export type AppEnv = Omit<RawAppEnv, "MCP_SERVER_URL" | "TRUST_PROXY_HOPS"> & {
+  MCP_SERVER_URL: string;
+  TRUST_PROXY_HOPS: number;
+};
+
+export type RuntimeEnv = Omit<RawRuntimeEnv, "MCP_SERVER_URL" | "TRUST_PROXY_HOPS"> & {
+  MCP_SERVER_URL: string;
+  TRUST_PROXY_HOPS: number;
+};
+
+function finalizeEnv<T extends RawAppEnv>(
+  parsed: T,
+): Omit<T, "MCP_SERVER_URL" | "TRUST_PROXY_HOPS"> & {
+  MCP_SERVER_URL: string;
+  TRUST_PROXY_HOPS: number;
+} {
+  return {
+    ...parsed,
+    MCP_SERVER_URL: parsed.MCP_SERVER_URL ?? `http://127.0.0.1:${parsed.PORT}/mcp`,
+    TRUST_PROXY_HOPS: parsed.TRUST_PROXY_HOPS ?? (parsed.NODE_ENV === "production" ? 1 : 0),
+  };
+}
 
 function formatIssues(error: z.ZodError): string {
   return error.issues
@@ -79,7 +114,7 @@ export function parseEnv(rawEnv: NodeJS.ProcessEnv = process.env): AppEnv {
   if (!result.success) {
     throw new Error(`Invalid API environment configuration: ${formatIssues(result.error)}`);
   }
-  return result.data;
+  return finalizeEnv(result.data);
 }
 
 /**
@@ -91,5 +126,5 @@ export function parseRuntimeEnv(rawEnv: NodeJS.ProcessEnv = process.env): Runtim
   if (!result.success) {
     throw new Error(`Invalid API runtime environment configuration: ${formatIssues(result.error)}`);
   }
-  return result.data;
+  return finalizeEnv(result.data);
 }

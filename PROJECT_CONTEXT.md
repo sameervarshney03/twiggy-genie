@@ -109,10 +109,21 @@ Modular monolith inside a `pnpm` workspace (one backend deploy + one frontend de
   - Replaced mixed photo/SVG cards with **13 cohesive original AI-generated editorial photographs** (`1,653 / 3,000` dishes = `55.1%`, 25/47 base families) + honest theme-aware neutral category tiles for the 22 unphotographed families (after model quota hit HTTP `429`).
   - Redesigned login/signup (full-bleed hero photo, zero developer text), onboarding (removed `"Step 1 of 1"`, diet icons, accessible white-check allergen chips, budget presets), empty chat discovery homepage (`"Hey, <firstName>"`, centered composer, 4 category tiles, empty desktop cart hidden), sidebar account menu (initials avatar, no synthetic email), recommendation cards (inline cart quantity stepper + mobile horizontal snap carousel), cart panel (thumbnails, consolidated warnings), consumer-friendly approval card, and order tracking (`"Demo mode · Order updates are accelerated."`).
 
+### Completed (Pre-Deployment Reliability & Security Hardening)
+
+- **Official 40-intent baseline (`eval-results/report-full-2026-12-26T16-32-34-045Z.{json,md}`, commit `5624cdc`):** `25 / 40` (`62.5%`) passed, `15` failed (`11` daily quota exhaustion, `1` timeout `#7`, `3` missing catalogue `#5, #20, #34`), `34 / 40` `VERIFIED_COMPLIANT`, `6` `UNASSESSED`, `0` recorded constraint violations, `12 / 12` supplemental safety checks. _(Original baseline preserved unchanged — no predicted improvements claimed as measured.)_
+- **Deterministic `PREVIEW_ORDER` & duplicate-approval guard:** `isExplicitPreviewOrderMessage()` and `PREVIEW_ORDER` fast path execute real HTTP `/mcp` `preview_order` with `0` Gemini calls while rejecting conditional/negated/question/edit/auto-confirm prompts and handling empty carts and post-checkout repeated affirmatives (`ORDER_PLACED`) safely.
+- **Meal-occasion contextual modifiers:** `assessHighConfidenceSearchIntent()` accepts `breakfast`, `lunch`, `dinner`, and `evening snack` only when concrete supported filters are present, while excluding `light` from `STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS` so subjective modifiers (`light`, `comforting`, `nutritious`, `high protein`) stay with Gemini.
+- **Gemini daily quota cooldown:** `createProviderQuotaGuard()` trips process-local cooldown only on confirmed `QUOTA_EXHAUSTED` (respecting `Retry-After` and `RetryInfo.retryDelay`), not RPM `RATE_LIMITED` or `503 PROVIDER_UNAVAILABLE`, and auto-clears after expiry while all deterministic paths keep working.
+- **Same-origin Next.js API proxy:** `apps/web/src/lib/proxy-core.ts` + `apps/web/src/app/api/[...path]/route.ts` (`runtime = "nodejs"`, `dynamic = "force-dynamic"`) with strict prefix allowlist (blocks `/api/mcp`), CSRF `Origin` validation, multi-cookie `getSetCookie()` forwarding, unbuffered SSE pass-through, fail-closed `API_UPSTREAM_URL`, and `API_BASE_URL` defaulting to `""`.
+- **Railway readiness:** `TRUST_PROXY_HOPS` (`1` in prod, `0` in dev/test; never `true`), `server.listen(env.PORT, "0.0.0.0")`, auto-derived loopback `MCP_SERVER_URL` (`http://127.0.0.1:${PORT}/mcp`), and rejection of unexpanded `${PORT}` placeholders.
+- **Sanitized structured logging:** Added `streamText({ onError })`, expanded Pino `REDACT_PATHS` (`requestBodyValues`, `responseBody`, `systemInstruction`, `contents`, `confirmationId`, etc.), and sanitized `error-handler.ts` across all environments.
+
 ### Pending
 
-- **Phase 5B:** Reproducible automated eval harness covering official intents (target: all 40).
-- **Phase 6:** Polish, bonus targets, deployment (and manual `pnpm db:migrate` for `0002_late_drax.sql` on primary DB).
+- Production deployment on Railway (`1` replica) + Vercel per [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
+- Manual Incognito login/logout and SSE streaming verification against live production URLs.
+- Live 40-intent evaluation re-run after Gemini daily free-tier quota resets (no live Gemini requests executed during this hardening pass).
 
 ## Current Notes & Blockers
 

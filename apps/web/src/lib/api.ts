@@ -10,10 +10,15 @@ import type {
   UserDiet,
 } from "./types";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000").replace(
-  /\/+$/,
-  "",
-);
+/**
+ * Base URL for browser API calls.
+ * Defaults to "" (same-origin `/api/*` proxied via Next.js Route Handler to
+ * server-only `API_UPSTREAM_URL`) so cookies work reliably across Vercel <->
+ * Railway even in Incognito browsers with third-party cookie restrictions.
+ * Set `NEXT_PUBLIC_API_URL` explicitly only when calling the API directly
+ * across same-site origins (e.g. custom subdomains or direct local dev).
+ */
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 
 export class ApiError extends Error {
   readonly status: number;

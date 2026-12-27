@@ -212,13 +212,15 @@ const CUISINE_MATCHERS: ReadonlyArray<{ cuisine: DatasetCuisine; pattern: RegExp
 
 // Explicit broad cuisine terms (safe for high-confidence routing because they map
 // directly to the official `cuisine` filter with zero dish-name ambiguity).
+// Subjective modifiers like "light", "comforting", "nutritious", and "high protein"
+// are intentionally excluded so they remain with Gemini when unresolved.
 const STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS: ReadonlyArray<{
   cuisine: DatasetCuisine;
   pattern: RegExp;
 }> = [
   {
     cuisine: "Healthy",
-    pattern: /\b(?:healthy|good\s+for\s+health|health[- ]?conscious|light|sehat)\b/gi,
+    pattern: /\b(?:healthy|good\s+for\s+health|health[- ]?conscious|sehat)\b/gi,
   },
   { cuisine: "Biryani", pattern: /\bbiryani\b/gi },
   { cuisine: "South Indian", pattern: /\bsouth\s+indian\b/gi },
@@ -291,6 +293,11 @@ const KNOWN_ALLERGEN_PHRASE_PATTERNS: ReadonlyArray<{ rawTag: string; pattern: R
     rawTag: "fish",
     pattern: /\b(?:no\s+fish|fish[- ]?free|without\s+fish|machli\s+nahi|allergic\s+to\s+fish)\b/gi,
   },
+];
+
+const MEAL_OCCASION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bevening\s+snacks?\b/gi,
+  /\b(?:breakfast|lunch|dinner)\b/gi,
 ];
 
 const UNSAFE_OR_ACTION_PATTERN =
@@ -747,7 +754,17 @@ export function assessHighConfidenceSearchIntent(
     prefs.cuisine = [...matchedCuisines][0]!;
   }
 
-  // 7. Reject ANY remaining negation/allergy keywords ("not healthy", "without onion", "allergic to sesame")
+  // 7. Strip meal-occasion contextual modifiers ONLY when concrete supported filters
+  //    are already present (e.g., "a vegetarian dinner without dairy under 350").
+  //    Never discards subjective modifiers such as "light", "comforting", "nutritious",
+  //    or "high protein".
+  if (hasAnySearchPreference(prefs)) {
+    for (const pattern of MEAL_OCCASION_PATTERNS) {
+      residual = stripMatches(residual, pattern).stripped;
+    }
+  }
+
+  // 8. Reject ANY remaining negation/allergy keywords ("not healthy", "without onion", "allergic to sesame")
   if (NEGATION_WORD_PATTERN.test(residual)) {
     return {
       highConfidence: false,
@@ -761,7 +778,7 @@ export function assessHighConfidenceSearchIntent(
     };
   }
 
-  // 8. Check residual meaningful tokens after stripping strictly neutral fillers
+  // 9. Check residual meaningful tokens after stripping strictly neutral fillers
   const remainingTokens = residual
     .replace(/['’]/g, "")
     .replace(/[^a-z0-9]+/g, " ")

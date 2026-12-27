@@ -462,3 +462,29 @@ Free-tier Gemini runs report `actualBilledCostUsd: 0` (distinct from list-price 
 ### 6. How does a real evaluation failure lead to a code improvement?
 
 Every report stores `datasetHashSha256`, `gitCommit`, routing decisions, per-turn tool names, latency, and concise failure reasons per intent. When a failure occurs (e.g., an unresolved Turn 1 timeout, a missing diet refusal, or a confirmation-flow gap), we reproduce it deterministically in a targeted Vitest unit/integration test, fix the general root cause in `apps/api` (never hardcoding intent IDs), and re-run the affected subset via `--ids` before a full 40-intent verification.
+
+---
+
+## Pre-Deployment Reliability & Security Hardening
+
+### 1. Why use a same-origin Next.js API proxy instead of cross-site cookies?
+
+`*.vercel.app` and `*.up.railway.app` are unrelated domains on the Public Suffix List, so modern browsers (especially Incognito) block third-party `SameSite=Lax` cookies between them. Our Route Handler proxy (`apps/web/src/app/api/[...path]/route.ts`) keeps browser auth cookies host-only on the Vercel origin while preserving:
+
+- Strict path prefix allowlisting (`auth`, `profile`, `restaurants`, `dishes`, `cart`, `orders`, `conversations`, `agent`, `eval`) — blocks `/api/mcp` and arbitrary URLs (no open proxy).
+- `Origin` validation on state-changing methods (`POST`, `PUT`, `PATCH`, `DELETE`) and forwarding `Origin` upstream so Better Auth `trustedOrigins` and Express CORS remain active.
+- Individual `Set-Cookie` forwarding via `headers.getSetCookie()`.
+- Unbuffered Node.js SSE pass-through (`Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`).
+- External evaluators and MCP clients still hit Railway directly at `/api/eval/token` and `/mcp`.
+
+### 2. Why distinguish daily quota exhaustion (`QUOTA_EXHAUSTED`) from temporary RPM `429` and `503`?
+
+A temporary RPM limit (`RATE_LIMITED`) or transient `503` clears in seconds, whereas daily free-tier quota exhaustion persists until reset. `createProviderQuotaGuard()` trips a process-local cooldown **only** on confirmed `QUOTA_EXHAUSTED` (respecting `Retry-After` / `RetryInfo.retryDelay`), skips pointless failing LLM calls during cooldown, auto-clears after expiry, and leaves all deterministic paths (`PREVIEW_ORDER`, `APPROVE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, high-confidence search) running normally.
+
+### 3. Why avoid `app.set("trust proxy", true)` on Express?
+
+Setting `trust proxy` to `true` blindly trusts every client-supplied `X-Forwarded-For` entry, allowing attackers to spoof arbitrary IPs and bypass per-IP rate limiting. Configuring `TRUST_PROXY_HOPS` (`1` by default in `production` behind Railway's single proxy hop, `0` in dev/test) trusts only the exact number of known proxy hops.
+
+### 4. Why add `onError` to AI SDK `streamText()`?
+
+Without an `onError` callback, Vercel AI SDK v7 prints full `APICallError` objects (including `requestBodyValues`, `responseHeaders`, `responseBody`, and credential-bearing URLs) to stderr. Adding `streamText({ onError })`, expanding Pino `REDACT_PATHS`, and sanitizing `error-handler.ts` across all environments keeps prompts, API keys, DB URLs, bearer tokens, and `confirmationId` values out of logs.
