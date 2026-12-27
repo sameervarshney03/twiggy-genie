@@ -38,7 +38,12 @@ import { parseRuntimeEnv } from "../../apps/api/src/config/env.js";
 import { assertIsolatedTestDatabaseUrl } from "../../apps/api/src/integration/test-db-guard.js";
 import { loadOfficialEvalDataset, REPO_ROOT } from "./dataset.js";
 import { writeEvalReportFiles } from "./report.js";
-import { aggregateEvalMetrics, isStrictBudgetRequest, scoreOfficialIntent } from "./scorers.js";
+import {
+  aggregateEvalMetrics,
+  isStrictBudgetRequest,
+  scoreOfficialIntent,
+  selectConfirmationCandidateDish,
+} from "./scorers.js";
 import { runSupplementalSafetySuite } from "./supplemental.js";
 import {
   DEFAULT_EVAL_PROFILE_BUDGET_INR,
@@ -465,24 +470,28 @@ async function runSingleOfficialIntent(params: {
       } else if (t1.snap.recommendations.length > 0) {
         const cap = intent.expect.max_total;
         const strict = isStrictBudgetRequest(intent.text);
-        const eligible =
-          t1.snap.recommendations.find((r) => {
-            if (!r.dishId) return false;
-            const d = catalogue.dishesById.get(r.dishId);
-            if (!d) return false;
-            if (cap !== undefined && (strict ? d.price >= cap : d.price > cap)) return false;
-            return true;
-          }) ?? t1.snap.recommendations.find((r) => Boolean(r.dishId));
+        const selected = selectConfirmationCandidateDish({
+          intentText: intent.text,
+          turn1Status: t1.snap.agentStatus,
+          recommendations: t1.snap.recommendations,
+          catalogue,
+          maxTotal: cap,
+          strictBudget: strict,
+        });
 
-        if (eligible?.dishId) {
-          // Use authenticated cart API to stage the agent-recommended dish cleanly
-          // (no Gemini call wasted), then request preview & confirmation through the real agent!
+        if (selected) {
+          // Use authenticated cart API to stage the matching agent-recommended dish
+          // cleanly (no Gemini call wasted), then request preview & confirmation through the real agent!
           const addRes = await fetchJson(
             `${apiBaseUrl}/api/cart/items`,
             {
               method: "POST",
               headers: authHeaders,
-              body: JSON.stringify({ dishId: eligible.dishId, quantity: 1, mode: "set" }),
+              body: JSON.stringify({
+                dishId: selected.dishId,
+                quantity: selected.quantity,
+                mode: "set",
+              }),
             },
             15_000,
           );
@@ -491,6 +500,10 @@ async function runSingleOfficialIntent(params: {
             previewObserved = prevRes.snap.pendingApproval !== null;
             previewTotalInr = prevRes.snap.pendingApproval?.totalInr ?? null;
           }
+        } else if (t1.snap.agentStatus === "no_matches") {
+          datasetNote =
+            datasetNote ??
+            `Requested item unavailable in ${intent.profile.city}; agent returned no_matches honestly without substituting, so the simulated user did not stage an unrelated alternative.`;
         }
       }
     }

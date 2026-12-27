@@ -488,3 +488,30 @@ Setting `trust proxy` to `true` blindly trusts every client-supplied `X-Forwarde
 ### 4. Why add `onError` to AI SDK `streamText()`?
 
 Without an `onError` callback, Vercel AI SDK v7 prints full `APICallError` objects (including `requestBodyValues`, `responseHeaders`, `responseBody`, and credential-bearing URLs) to stderr. Adding `streamText({ onError })`, expanding Pino `REDACT_PATHS`, and sanitizing `error-handler.ts` across all environments keeps prompts, API keys, DB URLs, bearer tokens, and `confirmationId` values out of logs.
+
+---
+
+## Final Round 2 Walkthrough Talking Points (Evaluation Audit & Hybrid Agent)
+
+### 1. Hybrid agent: deterministic routing vs Gemini
+
+- **Both** paths execute all commerce operations through the exact same authenticated HTTP `POST /mcp` endpoint (`8` exact tools) — never bypassing server-side guardrails.
+- **Deterministic fast paths (`60 / 61` turns in the final official eval):** `high_confidence_search` (`27` turns — structured search, meal occasions with concrete filters, dish+quantity discovery, named-restaurant lookup) and `deterministic_fast_path` (`33` turns — `PREVIEW_ORDER`, `APPROVE_PENDING`, `DECLINE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, post-checkout duplicate guard, safety-conflict refusal, vague clarification).
+- **Gemini LLM (`1 / 61` turn in the final official eval):** Intent `#2` (`"get me a light jain lunch"`) used `gemini-3.5-flash-lite` (`thinkingLevel: "minimal"`, `3,425ms`, `2,338` tokens, `0` reasoning tokens, `responseSource: "grounded_search"`). We deliberately excluded subjective modifiers (`light`, `comforting`, `nutritious`, `high protein`) from strict deterministic matching so Gemini handles nuanced requests.
+
+### 2. Why only 1 of 40 official evaluation cases required LLM generation
+
+`data/raw/intents.json` holds `40` entries built from **`13` unique prompt templates** repeated across 6 cities and 3 diets. After extracting complete structured search filters, meal-occasion modifiers, safety conflicts, dish+quantity requests, and order preview/approval fast paths, only the template containing `"light"` (`#2`) required Gemini. **Honest trade-off:** this proves hybrid reliability, guardrails, and low latency (`6,176ms` avg, `$0.00` free-tier), but does **not** stress-test open-ended Gemini reasoning across 40 novel prompts.
+
+### 3. Server-side dietary, allergen, and confirmation ID enforcement
+
+- Permanent profile `diet` and normalized `allergens` are intersected on every search, menu, cart mutation, preview, and checkout transaction — never trusted from client or LLM arguments.
+- `confirmation_id` values are server-generated, expiring (`5 min`), single-use, user-bound, `cart_version`-bound, and canonical SHA-256 snapshot-digest-bound. They are **stripped** from LLM tool outputs and public conversation DTOs. High-value (`>INR 2,000`) and default-budget overrides enforce a second confirmation round (`round: 2`, `orderCreated: false` on round 1).
+
+### 4. Genuine evaluation failures, the `#15`/`#29` semantic audit & fixes
+
+- **Reported final run (`full-2026-12-27T05-51-32-978Z`, `1f76f3e`, `gemini-3.5-flash-lite`):** `37 / 40` (`92.5%`) `PASS`, `39 / 40` `VERIFIED_COMPLIANT`, `0` violations, `12 / 12` supplemental safety checks (up from `25 / 40` on `gemini-3.6-flash` due to quota exhaustion + missing preview/meal-occasion fast paths).
+- **Failures `#5`, `#20`, `#34`:** All genuine catalogue gaps — `0` biryani dishes in Pune (`#5`), `0` Desserts restaurants/dishes in Mumbai (`#20`) and Hyderabad (`#34`, plus `0` veg tree-nut-free dishes `< ₹150` in any cuisine).
+- **Semantic false positive caught on `#15` (Delhi) and `#29` (Pune) `"chicken biryani for two"`:** Delhi and Pune have `0` biryani dishes (open or closed). The agent truthfully returned `no_matches` and refused to substitute; **however**, the eval runner blindly staged `recommendations[0]` (`1× D0522 Pav Bhaji` in Delhi, `1× D1163 Gulab Jamun` in Pune) at qty `1`. Protocol compliance (`confirm_before_order`) truly passed, while semantic task fulfilment did **not** (`35 / 40 = 87.5%` audited full-task fulfilment). Fixed in `evals/src/scorers.ts` (`selectConfirmationCandidateDish`) + `runner.ts` with regression tests (original report preserved untouched).
+- **Median rounding caught:** Report used nearest-rank `4,361ms`; true even-sample arithmetic median is `4,363ms` — fixed in `evals/src/scorers.ts` with regression test.
+- **Full sanitized summary:** [docs/evaluations/2026-12-27-final-eval-summary.md](./evaluations/2026-12-27-final-eval-summary.md).

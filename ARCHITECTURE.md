@@ -1,6 +1,13 @@
 # ARCHITECTURE.md — Twiggy Genie
 
-> **Status note:** **Phases 1A through 5A** (workspace, Neon Drizzle schema + migrations `0000`/`0001`/`0002` — `0002` on isolated testing branch pending manual prod migrate — auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart management, two-round confirmations, transactional checkout, order lifecycle simulator, cancellation, authenticated remote Streamable HTTP MCP server at `/mcp`, persistent Gemini agent with `streamText()` SSE + `recovered_with_results` recovery, live order tracking SSE, complete Next.js 15 frontend, and isolated Playwright E2E) are **implemented**. Full 40-intent automated evaluation harness (Phase 5B) and production deployment remain **planned**.
+> **Status note:** All phases through **Phase 6** (workspace, Neon Drizzle schema + migrations `0000`/`0001`/`0002`, auth/profiles/eval tokens, catalogue search/ETA/guardrails, cart/checkout/lifecycle, stateless Streamable HTTP MCP server at `/mcp`, hybrid deterministic + Gemini agent with `streamText()` SSE + daily quota cooldown, Next.js 15 frontend with same-origin `/api/[...path]` proxy, Playwright E2E, M6 40-intent evaluation harness, and live Vercel + Railway deployment) are **implemented and live**.
+
+## Deployed Production URLs
+
+- **Frontend (`apps/web` — Vercel):** `https://twiggy-genie-red-one.vercel.app`
+- **Backend API (`apps/api` — Railway):** `https://twiggyapi-production-bdc9a223.up.railway.app`
+- **Remote MCP Endpoint (Streamable HTTP):** `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`
+- **Evaluator Token Endpoint:** `https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token`
 
 ## System Architecture (Planned End State)
 
@@ -267,54 +274,46 @@ stateDiagram-v2
 
 Full tool schemas and setup instructions: [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) and [docs/MCP_SETUP.md](./docs/MCP_SETUP.md).
 
-## AI Agent Architecture (Implemented, Phase 4A)
+## Hybrid Agent Architecture (Implemented & Audited)
 
-`POST /api/agent/chat` executes Gemini (`ai@7.1.20` + `@ai-sdk/google@4.0.149`) strictly server-side through the **same** remote `POST /mcp` endpoint used by external evaluators and Inspector.
+`POST /api/agent/chat` and `POST /api/agent/chat/stream` run a **hybrid deterministic + Gemini agent** (`ai@7.1.20` + `@ai-sdk/google@4.0.149`, configurable `GEMINI_MODEL`, evaluated with `gemini-3.5-flash-lite` at `thinkingLevel: "minimal"`). **Both** deterministic fast paths and LLM tool calls execute commerce operations exclusively through the **same** remote `POST /mcp` endpoint used by external evaluators.
 
 ```mermaid
-sequenceDiagram
-  participant User as Browser / Eval Client
-  participant Chat as POST /api/agent/chat
-  participant Auth as InternalMcpAuth (60s SHA-256)
-  participant Orch as AgentOrchestrator (isStepCount=5, maxTools=8)
-  participant LLM as Gemini (GEMINI_MODEL)
-  participant MCP as POST /mcp (8 exact tools)
-  participant DB as Neon PostgreSQL
-
-  User->>Chat: { message, conversationId? } (Cookie or Eval Bearer)
-  Chat->>Auth: mintForUser(req.auth.userId)
-  Auth-->>Orch: Short-lived internal token (never exposed to browser/LLM)
-  Orch->>MCP: StreamableHTTPClientTransport connect + tools/list (exact 8)
-  Orch->>MCP: view_cart (live snapshot, check stale cartVersion)
-  Orch->>Orch: Approval gate decides if place_order is exposed
-  Orch->>LLM: Static system prompt + bounded dynamic context + sanitized schemas
-  LLM-->>Orch: Tool call(s) (search_restaurants, add_to_cart, preview_order, ...)
-  Orch->>MCP: Execute tool (sequential mutex for mutations, server injects confirmation_id)
-  MCP->>DB: Deterministic M5 guardrails + user-scoped SQL/TX
-  DB-->>MCP: Result or conflict error
-  MCP-->>Orch: Structured result (confirmation_id stripped from LLM view!)
-  Orch->>LLM: Compact tool result
-  LLM-->>Orch: Grounded concise reply (English / Hinglish)
-  Orch->>Auth: revoke() + close MCP transport (finally)
-  Orch-->>User: { conversationId, message, status, recommendations, trace, cart, pendingApproval, usage, latencyMs }
+flowchart TD
+  Msg["Authenticated User Message"] --> Lease["DB Turn Lease + Profile & Live view_cart"]
+  Lease --> FP{"Deterministic Fast Path?"}
+  FP -->|"APPROVE_PENDING / DECLINE_PENDING / PREVIEW_ORDER / VIEW_CART / TRACK_LAST_ORDER / Post-checkout duplicate guard"| MCP["Authenticated HTTP POST /mcp (8 tools)"]
+  FP -->|"Vague prompt / Missing item pronoun"| Clarify["1 Grounded Clarifying Question (0 LLM)"]
+  FP -->|"Safety conflict (e.g. prawn + shellfish allergy)"| Refuse["Truthful Refusal + Safe MCP Alternatives"]
+  FP -->|"High-confidence search / Meal occasion w/ filters / Dish+Qty / Named restaurant"| Search["Structured MCP search_restaurants + get_menu (0 LLM)"]
+  FP -->|"Unresolved subjective / complex / multi-constraint query"| Cooldown{"Daily Quota Cooldown Active?"}
+  Cooldown -->|"Yes"| CooldownMsg["Truthful Temporary Unavailability"]
+  Cooldown -->|"No"| LLM["Gemini streamText() (onError sanitized, single-step Result-First)"]
+  LLM --> MCP
+  Search --> MCP
+  Refuse --> MCP
+  MCP --> Guard["Deterministic Server-Side Guardrails + PostgreSQL TX"]
 ```
 
-- **State & Ownership:** `conversation-store.ts` holds bounded in-memory history (`12` messages) and pending approval state bound to `(conversationId, userId, cartVersion, round, previewTurnNumber)` for Phase 4A single-instance monolith.
-- **Zero-Migration Web Auth Bridge:** Internal 60s tokens allow Better Auth web users to call `/mcp` without creating synthetic eval rows.
-- **Full Prompt Design:** See [PROMPTS.md](./PROMPTS.md).
+- **Why only 1/40 official evaluation cases required LLM generation:** `data/raw/intents.json` contains `40` entries built from `13` repeated templates. `60/61` turns resolved deterministically (`27` `high_confidence_search`, `33` `deterministic_fast_path`); only Intent `#2` (`"get me a light jain lunch"`) hit Gemini (`gemini-3.5-flash-lite`, `3,425ms`, `2,338` tokens) because subjective modifiers (`light`, `comforting`, `nutritious`, `high protein`) are intentionally excluded from `STRICT_HIGH_CONFIDENCE_CUISINE_MATCHERS`.
+- **Confirmation ID mechanism:** Server-generated, expiring (`5 min`), single-use, user-bound, `cart_version`-bound, SHA-256 snapshot-digest-bound, stored only inside protected server-side `conversations` state and **stripped** from LLM tool outputs and public conversation DTOs. High-value (`>INR 2,000`) and default-budget overrides enforce a second confirmation round (`round: 2`, `orderCreated: false` on round 1).
+- **Persistent state & sanitized logging:** PostgreSQL (`conversations` + `conversation_messages`) replaces in-memory conversation state with DB turn lease locks. `streamText({ onError })`, expanded Pino `REDACT_PATHS`, and `sanitizeErrorForLog()` prevent API keys, prompts, `requestBodyValues`, `responseBody`, and confirmation IDs from entering logs.
+- **Process-local daily quota resilience:** `createProviderQuotaGuard()` trips cooldown only on confirmed daily `QUOTA_EXHAUSTED` (respecting `Retry-After` / `RetryInfo.retryDelay`), keeping all deterministic paths active while skipping pointless failing LLM calls.
 
-## Deployment Topology (Planned)
+## Deployment Topology (Live)
 
-- **Frontend (`apps/web`):** Vercel (`NEXT_PUBLIC_API_URL` points to backend HTTPS origin).
-- **Backend (`apps/api`):** Railway (single Express process exposing REST, Better Auth, `POST /api/eval/token`, `/mcp`, and SSE).
-- **Database:** Neon PostgreSQL (`DATABASE_URL` pooled for runtime, `DIRECT_URL` for migrations).
+- **Frontend (`apps/web` — Vercel):** `https://twiggy-genie-red-one.vercel.app` (same-origin `/api/[...path]` Node.js Route Handler proxy → server-only `API_UPSTREAM_URL` for Incognito-safe first-party `HttpOnly; SameSite=Lax` cookies and unbuffered SSE).
+- **Backend (`apps/api` — Railway, `1` replica):** `https://twiggyapi-production-bdc9a223.up.railway.app` (Express 4, `0.0.0.0:$PORT`, `TRUST_PROXY_HOPS=1`, auto-derived loopback `MCP_SERVER_URL=http://127.0.0.1:${PORT}/mcp`, remote `/mcp` endpoint).
+- **Database:** Neon PostgreSQL (`DATABASE_URL` pooled runtime, `DIRECT_URL` manual migrations).
 
-## Trade-offs
+## Trade-offs & Remaining Limitations
 
-| Decision                               | Benefit                                                        | Trade-off                                                        |
-| -------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Single `apps/api` process              | Shared guardrails, transactions, fast solo velocity            | API + MCP + SSE scale together                                   |
-| Stateless MCP HTTP transport (planned) | Clean client compatibility & crash resilience                  | Requires DB lookup per tool call (acceptable at hackathon scale) |
-| Express 4 over Express 5               | Proven compatibility with `better-auth` & middleware ecosystem | Async errors must be forwarded explicitly                        |
-| No Redis / Kafka / Vector DB           | Lower ops cost and failure surface                             | Order simulation computed via DB timestamps + in-process SSE     |
-| Integer INR columns                    | Zero floating-point rounding drift                             | Assumes whole-rupee catalogue pricing                            |
+| Decision                                   | Benefit                                                                | Trade-off / Limitation                                            |
+| ------------------------------------------ | ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Single `apps/api` process (`1` replica)    | Shared guardrails, DB transactions, simple solo ops                    | In-memory internal MCP tokens & quota cooldown require 1 replica  |
+| Hybrid deterministic + Gemini routing      | Sub-`5s` median, `$0.00` free-tier usage, zero drift on known patterns | Official repeated-template eval exercised Gemini only once (`#2`) |
+| Same-origin Next.js `/api/[...path]` proxy | First-party cookies work across `vercel.app` ↔ `up.railway.app`        | Adds one hop; must respect serverless SSE duration limits         |
+| Stateless MCP HTTP transport               | Clean client compatibility & crash resilience                          | Requires DB lookup per tool call                                  |
+| Express 4 over Express 5                   | Proven `better-auth` & middleware compatibility                        | Async errors forwarded explicitly                                 |
+| No Redis / Kafka / Vector DB               | Lower ops cost and failure surface                                     | Quota cooldown & internal tokens are process-local                |
+| Integer INR columns                        | Zero floating-point rounding drift                                     | Assumes whole-rupee catalogue pricing                             |

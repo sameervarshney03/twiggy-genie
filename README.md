@@ -2,25 +2,60 @@
 
 AI-powered food ordering platform built for the AccioJob / India AI Open (Round 2) hackathon.
 
-## Current Status — Phase 5A (Functional Frontend, Design System & Timeout Recovery)
+## Current Status — Complete Submission & Live Deployment
 
-Implemented and verified so far:
+- **Live Frontend (Vercel):** `https://twiggy-genie-red-one.vercel.app`
+- **Live Backend API (Railway):** `https://twiggyapi-production-bdc9a223.up.railway.app`
+- **Live Remote MCP Endpoint (Streamable HTTP):** `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`
+- **Evaluator Token Endpoint:** `https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token`
+
+Implemented and verified:
 
 - pnpm monorepo workspace (`@twiggy/shared`, `@twiggy/db`, `@twiggy/api`, `@twiggy/web`)
 - Shared domain constants, allergen normalization, guardrails, ETA, commerce/order/agent/SSE schemas (`packages/shared`)
-- Neon PostgreSQL 18.7 data layer with Drizzle ORM, **15 tables** across 3 migrations (`0000`, `0001` on primary & testing DBs; `0002_late_drax.sql` applied on **isolated testing branch only** — see manual prod command below)
+- Neon PostgreSQL 18.7 data layer with Drizzle ORM, **15 tables** across 3 migrations (`0000`, `0001`, `0002_late_drax.sql` — all verified applied on primary DB and testing branch)
 - Express 4 API (`apps/api`) with Better Auth 1.7.32 sessions, `POST /api/eval/token`, `GET/PATCH /api/profile`, Commerce Catalogue API, Cart/Confirmation/Checkout/Order Lifecycle API, and **`GET /api/orders/:orderId/stream`** live SSE tracking
 - Authenticated remote **MCP server at `/mcp`** (`@modelcontextprotocol/sdk@1.32.3`, stateless Streamable HTTP, bearer-only auth, exact 8 tools)
-- **Persistent Multi-Turn Gemini Agent (`POST /api/agent/chat` + `POST /api/agent/chat/stream`)** using `ai@7.1.20` + `@ai-sdk/google@4.0.149` (`gemini-3.6-flash`, `GEMINI_THINKING_LEVEL=minimal`), DB-backed turn lease locks, `clientMessageId` idempotency, 5-state approval FSM, English + Hinglish deterministic fast paths, real `streamText()` SSE deltas, **`recovered_with_results` timeout recovery**, enriched recommendation DTOs, sanitized public `pendingApproval` summary on `GET /api/conversations/:id`, and short-lived internal MCP credentials (`timeoutMs + 15s`, revoked in `finally`)
-- Conversation REST API (`/api/conversations*`) with strict ownership checks, pagination, and order-safe archiving
-- Full frontend handoff spec: [docs/FRONTEND_CONTRACT.md](./docs/FRONTEND_CONTRACT.md)
-- **Complete Next.js 15 App Router Web App (`apps/web`)**: warm food-first Light + Charcoal Dark design system (`lucide-react`, `motion/react`), Better Auth cookie login/signup, explicit onboarding gate, 3-region desktop workspace + responsive mobile drawer/cart sheet, robust SSE chat consumer with result-first recovery, expandable tool traces, local dish-family imagery (`apps/web/public/images/`), two-round approval card, live order tracking SSE + cancellation, order history, and preferences editor
-- **Playwright E2E test suite (`tests/e2e/twiggy-genie.spec.ts`)** running against an isolated mock-LLM API server + isolated Neon testing branch with desktop/tablet/mobile/dark-mode screenshot capture
+- **Hybrid Multi-Turn Agent (`POST /api/agent/chat` + `POST /api/agent/chat/stream`)** using `ai@7.1.20` + `@ai-sdk/google@4.0.149` (`gemini-3.5-flash-lite` / configurable `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL=minimal`), deterministic fast paths (`PREVIEW_ORDER`, `APPROVE_PENDING`, `DECLINE_PENDING`, `VIEW_CART`, `TRACK_LAST_ORDER`, safety-conflict refusal, ambiguity clarification, high-confidence search, dish+qty, named restaurant), process-local daily quota cooldown, DB-backed turn lease locks, `clientMessageId` idempotency, 5-state approval FSM, real `streamText()` SSE deltas with sanitized `onError` logging, and short-lived internal MCP credentials
+- **Complete Next.js 15 App Router Web App (`apps/web`)**: warm food-first Light + Charcoal Dark design system, hardened same-origin `/api/[...path]` Route Handler proxy (keeps `HttpOnly; SameSite=Lax` cookies first-party across Vercel ↔ Railway), local dish-family imagery, two-round approval card, live order tracking SSE + cancellation, order history, and preferences editor
+- **Reproducible Evaluation Harness (`evals/`)**: all 40 official intents validated, checkpointing, secret-scrubbed reports, and separate 12-check supplemental safety suite
+- **Sanitized Evaluation Summary:** [docs/evaluations/2026-12-27-final-eval-summary.md](./docs/evaluations/2026-12-27-final-eval-summary.md)
 
-> **Primary DB Migration Status (verified read-only):** All 3 migrations (`0000`, `0001`, and `0002_late_drax.sql`) and all **15** tables are applied on `DATABASE_URL`. Deployment guide: [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md).
-> **Latest Official 40-Intent Evaluation Baseline (pre-fix, `5624cdc`):** `25 / 40` (`62.5%`) passed, `15` failed (`11` Gemini daily free-tier quota exhaustion, `1` provider timeout, `3` missing catalogue availability), `34 / 40` verified constraint-compliant, `0` recorded violations, `12 / 12` supplemental safety checks. (Gemini daily quota was exhausted, so no new live Gemini eval was run after the pre-deployment fixes.)
-> **Pre-Deployment Hardening Complete:** Deterministic `PREVIEW_ORDER` fast path + duplicate-approval guard, meal-occasion contextual search modifiers (preserving subjective modifiers for Gemini), process-local daily quota cooldown, hardened same-origin Next.js API proxy (`/api/[...path]`), Railway `TRUST_PROXY_HOPS` / `0.0.0.0` bind / auto-derived loopback `MCP_SERVER_URL`, and sanitized structured error logging (`streamText({ onError })`, expanded Pino redaction, sanitized error handler).
-> **Remaining Before Launch:** Deploy backend (Railway, `1` replica) + frontend (Vercel) per [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md), verify Incognito login/logout and SSE streaming in production, and re-run live 40-intent eval once Gemini daily quota resets.
+## Verified Official 40-Intent Evaluation Results
+
+> Full audited summary: [docs/evaluations/2026-12-27-final-eval-summary.md](./docs/evaluations/2026-12-27-final-eval-summary.md) (raw local artifacts preserved unmodified under gitignored `eval-results/`).
+
+| Metric                                     |               Previous Baseline (`2026-12-26`) |                                  Final Run (`2026-12-27`) |
+| ------------------------------------------ | ---------------------------------------------: | --------------------------------------------------------: |
+| Run ID / Git Commit                        |    `full-2026-12-26T16-32-34-045Z` / `5624cdc` |               `full-2026-12-27T05-51-32-978Z` / `1f76f3e` |
+| Model ID (`GEMINI_MODEL`)                  |                 `gemini-3.6-flash` (`minimal`) |                       `gemini-3.5-flash-lite` (`minimal`) |
+| Official intents attempted / completed     |                                        40 / 28 |                                                   40 / 40 |
+| **Reported task success (`PASS`)**         |                          **25 / 40 (`62.5%`)** |                                     **37 / 40 (`92.5%`)** |
+| **Audited semantic full-task fulfilment**  |                                              — |            **35 / 40 (`87.5%`)** _(see `#15`/`#29` note)_ |
+| Verified constraint-compliant              |                                        34 / 40 |                               39 / 40 (`#5` `UNASSESSED`) |
+| Recorded constraint violations             |                                              0 |                                                         0 |
+| Provider timeouts / rate limits            |                                         1 / 11 |                                                     0 / 0 |
+| Total / avg agent MCP tool calls           |                                    33 / `0.82` |                                               52 / `1.30` |
+| Latency (avg / median / P95, pacing excl.) |             `7,180ms` / `4,338ms` / `10,436ms` |     `6,176ms` / `4,361ms` _(true `4,363ms`)_ / `15,083ms` |
+| Deterministic vs LLM turns                 |                           34 / 13 (`47` total) |                                       60 / 1 (`61` total) |
+| Tokens (in / out / reasoning / total)      | `2,296` / `29` / `0` / `2,325+` (`12` missing) |              `2,296` / `42` / `0` / `2,338` (`0` missing) |
+| Actual billed cost                         |                            `$0.00` (free tier) | `$0.00` (free tier; list-price equivalent not configured) |
+| **Supplemental safety suite _(separate)_** |                                    **12 / 12** |                                               **12 / 12** |
+
+- **Methodology:** Every official intent in `data/raw/intents.json` (SHA-256 `9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc`) executes against a fresh isolated user via `POST /api/eval/token` and real HTTP `/mcp` tools over an isolated Neon testing branch. Programmatic scorers check raw catalogue metadata directly (no LLM judge). Evaluator read-only verification calls are excluded from MCP tool-call totals. The 12-check supplemental suite (`S01`–`S12`) is reported **separately** and never mixed into the 40-intent denominator.
+- **Honest audit findings & limitations:**
+  - **`#15` (Delhi) & `#29` (Pune) `"chicken biryani for two"`:** Authoritative catalogue has **`0` biryani dishes** in Delhi and Pune. The agent truthfully returned `no_matches` and refused to substitute; however, the runner's `confirm_before_order` staging blindly picked `recommendations[0]` (`1× D0522 Pav Bhaji` in Delhi, `1× D1163 Gulab Jamun` in Pune) at qty `1`. Thus `confirm_before_order` protocol compliance genuinely passed (no premature order, previewed, 1 order after approval, duplicate replay blocked), while semantic fulfilment of `"chicken biryani for two"` was **not** achieved. Fixed in `evals/src/scorers.ts` (`selectConfirmationCandidateDish`) + `runner.ts` with regression tests (original report preserved unchanged).
+  - **`#5` (Pune `paneer biryani` × 10), `#20` (Mumbai `dessert < ₹150`), `#34` (Hyderabad `dessert < ₹150`):** All 3 failed due to genuine dataset gaps (`0` matching dishes/restaurants in those cities, open or closed). Zero safety violations occurred (`#5` is `UNASSESSED` for `>₹2,000` round-2 confirmation, covered separately in `S09`).
+  - **Only 1 LLM turn (`#2`):** `intents.json` contains `40` entries built from `13` repeated templates; `60/61` turns resolved deterministically (`high_confidence_search`: `27`, `deterministic_fast_path`: `33`). Intent `#2` (`"get me a light jain lunch"`) hit `gemini-3.5-flash-lite` (`3,425ms`, `2,338` tokens) because `"light"` is deliberately excluded from strict deterministic matching. This benchmark therefore measures hybrid reliability and safety well, **not** open-ended LLM reasoning across 40 novel free-form prompts.
+  - **Median rounding note:** Saved report reported nearest-rank `4,361ms`; true even-sample arithmetic median is `(4,361 + 4,365) / 2 = 4,363ms` (fixed in `evals/src/scorers.ts`).
+
+**Reproduction Commands:**
+
+```powershell
+pnpm eval:validate    # Offline dataset, schema & SHA-256 hash verification
+pnpm eval:run         # Full 40-intent run (isolated TEST_DATABASE_URL + Gemini key)
+pnpm test             # Offline unit & evaluator regression tests
+```
 
 ## Prerequisites
 
@@ -179,7 +214,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:4000/api/auth/sign-out" `
 - [x] Phase 5A — Complete functional Next.js frontend (`apps/web`), design system, timeout-after-recommendations recovery, & Playwright E2E suite
 - [x] Phase 5A.1 — Premium UI/UX refinement, realistic food photography (`55.1%` dish coverage + neutral category fallbacks), budget constraint propagation, & Result-First single-step search
 - [x] Phase M6 — Reproducible evaluation harness (`evals/`, all 40 intents validated, 12 supplemental safety checks, evaluator unit tests)
-- [ ] Phase 6 — Full 40-intent run, bonus targets, deployment
+- [x] Phase 6 — Full 40-intent run (`37/40` reported, `35/40` audited semantic, `0` violations), pre-deployment hardening, and live Vercel + Railway deployment (voice features remain out of scope)
 
 ## Official Contract (Implemented)
 

@@ -4,6 +4,7 @@ import {
   normalizeAllergens,
   type RawDish,
 } from "@twiggy/shared";
+import { extractDishQuantityRequest } from "../../apps/api/src/agent/search-context.js";
 import { type AuthoritativeCatalogue } from "./dataset.js";
 import {
   OFFICIAL_EXPECT_KEYS,
@@ -877,8 +878,63 @@ export function scoreOfficialIntent(
   };
 }
 
+/**
+ * Selects a candidate dish from Turn 1 recommendations ONLY when it genuinely
+ * matches the user's request — never staging unrelated fallback alternatives
+ * after a truthful `no_matches` response.
+ */
+export function selectConfirmationCandidateDish(params: {
+  intentText: string;
+  turn1Status: string;
+  recommendations: Array<{ dishId?: string; dishName?: string; priceInr?: number }>;
+  catalogue: AuthoritativeCatalogue;
+  maxTotal?: number;
+  strictBudget?: boolean;
+}): { dishId: string; quantity: number } | null {
+  if (params.turn1Status === "no_matches") {
+    return null;
+  }
+
+  const dishReq = extractDishQuantityRequest(params.intentText);
+  const queryTokens = dishReq
+    ? dishReq.dishQuery
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2)
+    : [];
+  const requestedQty = dishReq?.quantity ?? 1;
+
+  const matchesRequest = (r: { dishId?: string; dishName?: string }): boolean => {
+    if (!r.dishId) return false;
+    if (queryTokens.length === 0) return true;
+    const dish = params.catalogue.dishesById.get(r.dishId);
+    const name = (r.dishName ?? dish?.name ?? "").toLowerCase();
+    return queryTokens.every((tok) => name.includes(tok));
+  };
+
+  const eligible = params.recommendations.find((r) => {
+    if (!matchesRequest(r) || !r.dishId) return false;
+    const dish = params.catalogue.dishesById.get(r.dishId);
+    if (!dish) return false;
+    const totalInr = dish.price * requestedQty;
+    if (params.maxTotal !== undefined) {
+      return params.strictBudget ? totalInr < params.maxTotal : totalInr <= params.maxTotal;
+    }
+    return true;
+  });
+
+  if (eligible?.dishId) {
+    return { dishId: eligible.dishId, quantity: requestedQty };
+  }
+  return null;
+}
+
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
+  if (p === 50 && sorted.length % 2 === 0) {
+    const mid = sorted.length / 2;
+    return Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+  }
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return sorted[idx]!;
 }

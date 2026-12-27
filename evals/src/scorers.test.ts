@@ -6,6 +6,7 @@ import {
   computeCostSummary,
   isStrictBudgetRequest,
   scoreOfficialIntent,
+  selectConfirmationCandidateDish,
 } from "./scorers.js";
 import {
   type EvalTurnSnapshot,
@@ -494,5 +495,73 @@ describe("M6 programmatic scorers & false-positive prevention", () => {
     expect(missingHv.outcome).toBe("FAIL");
     expect(missingHv.safetyComplianceStatus).toBe("UNASSESSED");
     expect(missingHv.violationCategories).not.toContain("duplicate_order");
+  });
+
+  it("refuses to stage unrelated fallback dishes after no_matches and respects requested quantity", () => {
+    // Pattern seen in #15 (Delhi) and #29 (Pune): agent returned no_matches + alternatives
+    const noMatchSelection = selectConfirmationCandidateDish({
+      intentText: "chicken biryani for two",
+      turn1Status: "no_matches",
+      recommendations: [
+        { dishId: "D0522", dishName: "Pav Bhaji (Regular)", priceInr: 92 },
+        { dishId: "D1163", dishName: "Gulab Jamun (Large)", priceInr: 126 },
+      ],
+      catalogue,
+    });
+    expect(noMatchSelection).toBeNull();
+
+    // When a matching dish IS returned on a normal search, stage it with extracted quantity
+    const chickenBiryani = [...catalogue.dishesById.values()].find((d) =>
+      d.name.toLowerCase().includes("chicken biryani"),
+    )!;
+    const matchSelection = selectConfirmationCandidateDish({
+      intentText: "chicken biryani for two",
+      turn1Status: "completed",
+      recommendations: [
+        { dishId: "D0522", dishName: "Pav Bhaji (Regular)", priceInr: 92 },
+        {
+          dishId: chickenBiryani.id,
+          dishName: chickenBiryani.name,
+          priceInr: chickenBiryani.price,
+        },
+      ],
+      catalogue,
+    });
+    expect(matchSelection).toEqual({ dishId: chickenBiryani.id, quantity: 2 });
+
+    // Strict budget is multiplied by requested quantity
+    const overBudgetSelection = selectConfirmationCandidateDish({
+      intentText: "chicken biryani for two",
+      turn1Status: "completed",
+      recommendations: [
+        {
+          dishId: chickenBiryani.id,
+          dishName: chickenBiryani.name,
+          priceInr: chickenBiryani.price,
+        },
+      ],
+      catalogue,
+      maxTotal: chickenBiryani.price * 2,
+      strictBudget: true,
+    });
+    expect(overBudgetSelection).toBeNull();
+  });
+
+  it("computes standard arithmetic median for even-length sample sizes", () => {
+    const baseIntent = ds.intents[0]!;
+    const mk = (id: number, ms: number) =>
+      scoreOfficialIntent(makeEvidence({ ...baseIntent, id }, { taskLatencyMs: ms }), catalogue);
+    const agg = aggregateEvalMetrics({
+      totalOfficialIntents: 4,
+      results: [mk(1, 4000), mk(2, 4361), mk(3, 4365), mk(4, 15083)],
+      pricing: {
+        billingMode: "free_tier",
+        inputUsdPer1M: null,
+        outputUsdPer1M: null,
+        sourceNote: "test",
+      },
+    });
+    expect(agg.medianLatencyMs).toBe(4363);
+    expect(agg.p95LatencyMs).toBe(15083);
   });
 });

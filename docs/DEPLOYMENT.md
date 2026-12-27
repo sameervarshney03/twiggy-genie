@@ -2,6 +2,15 @@
 
 Production configuration guide for deploying Twiggy Genie as a two-service modular monolith (**Next.js 15 frontend on Vercel** + **Express 4 API / remote MCP server on Railway**) backed by **Neon PostgreSQL**.
 
+## Live Production URLs
+
+| Service                               | Production URL                                                        |
+| ------------------------------------- | --------------------------------------------------------------------- |
+| Frontend (`@twiggy/web` — Vercel)     | `https://twiggy-genie-red-one.vercel.app`                             |
+| Backend API (`@twiggy/api` — Railway) | `https://twiggyapi-production-bdc9a223.up.railway.app`                |
+| Remote MCP Endpoint (Streamable HTTP) | `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`            |
+| Evaluator Token Endpoint              | `https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token` |
+
 > **Current Primary Database Migration Status (verified read-only):**
 > All **3** Drizzle migrations (`0000_married_jack_murdock.sql`, `0001_low_electro.sql`, and **`0002_late_drax.sql`**) are **already applied** on the primary Neon database (`15` public tables verified: `account`, `cart_items`, `carts`, `conversation_messages`, `conversations`, `dishes`, `eval_tokens`, `order_confirmations`, `order_items`, `orders`, `restaurants`, `session`, `user`, `user_profiles`, `verification`). Do **not** run destructive resets, re-seed production unnecessarily, or regenerate already-applied migrations.
 
@@ -15,8 +24,8 @@ Production configuration guide for deploying Twiggy Genie as a two-service modul
 | Backend (`@twiggy/api`)  | Railway (Node `>= 22`, `1` replica) | Express 4 REST + Better Auth + `/mcp` + SSE        |
 | Database (`@twiggy/db`)  | Neon PostgreSQL                     | Pooled (`DATABASE_URL`) + Direct (`DIRECT_URL`)    |
 
-- **Browser traffic:** `https://<app>.vercel.app` → same-origin `/api/*` Route Handler (`apps/web/src/app/api/[...path]/route.ts`) → server-only `API_UPSTREAM_URL` on Railway.
-- **External MCP / evaluator traffic:** Hits Railway directly at `POST https://<api>.up.railway.app/api/eval/token` and `POST https://<api>.up.railway.app/mcp` with `Authorization: Bearer <token>`. The Next.js proxy intentionally blocks `/api/mcp`.
+- **Browser traffic:** `https://twiggy-genie-red-one.vercel.app` → same-origin `/api/*` Route Handler (`apps/web/src/app/api/[...path]/route.ts`) → server-only `API_UPSTREAM_URL` on Railway.
+- **External MCP / evaluator traffic:** Hits Railway directly at `POST https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token` and `POST https://twiggyapi-production-bdc9a223.up.railway.app/mcp` with `Authorization: Bearer <token>`. The Next.js proxy intentionally blocks `/api/mcp`.
 
 ---
 
@@ -33,21 +42,21 @@ Production configuration guide for deploying Twiggy Genie as a two-service modul
 
 ### Environment Variables (Railway)
 
-| Variable                       | Example / Placeholder                                                                  | Notes                                                                                                      |
-| ------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                     | `production`                                                                           | Enables secure cookies & defaults `TRUST_PROXY_HOPS=1`                                                     |
-| `DATABASE_URL`                 | `postgresql://<user>:<pass>@<host>-pooler.<region>.aws.neon.tech/<db>?sslmode=require` | Neon pooled runtime URL                                                                                    |
-| `DIRECT_URL`                   | `postgresql://<user>:<pass>@<host>.<region>.aws.neon.tech/<db>?sslmode=require`        | Neon direct/unpooled URL (manual migrations only)                                                          |
-| `BETTER_AUTH_SECRET`           | `<random-hex-min-32-chars>`                                                            | Generate with `openssl rand -hex 32`                                                                       |
-| `BETTER_AUTH_URL`              | `https://<api>.up.railway.app`                                                         | Public HTTPS URL of Railway API (no trailing slash)                                                        |
-| `WEB_ORIGIN`                   | `https://<app>.vercel.app`                                                             | Exact public HTTPS origin of Vercel app (no trailing slash)                                                |
-| `AUTH_COOKIE_SAME_SITE`        | `lax`                                                                                  | Safe & Incognito-compatible with the same-origin Next.js proxy                                             |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | `<your-gemini-api-key>`                                                                | Server-side only                                                                                           |
-| `GEMINI_MODEL`                 | `gemini-3.6-flash`                                                                     | Explicit override (`env.ts` fallback is `gemini-2.5-flash`)                                                |
-| `GEMINI_THINKING_LEVEL`        | `minimal`                                                                              | Avoids excess thinking latency/tokens                                                                      |
-| `TRUST_PROXY_HOPS`             | `1`                                                                                    | Optional override (defaults to `1` in `production`, `0` in dev/test; never set blindly to `true`)          |
-| `MCP_SERVER_URL`               | _(omit)_                                                                               | Omit to auto-derive `http://127.0.0.1:<PORT>/mcp` from runtime `PORT`. Literal `${PORT}` is rejected!      |
-| `LOG_LEVEL`                    | `info`                                                                                 | Structured Pino logs with redacted secrets, prompts, `requestBodyValues`, `responseBody`, and auth/cookies |
+| Variable                       | Example / Placeholder                                                                  | Notes                                                                                                                    |
+| ------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `NODE_ENV`                     | `production`                                                                           | Enables secure cookies & defaults `TRUST_PROXY_HOPS=1`                                                                   |
+| `DATABASE_URL`                 | `postgresql://<user>:<pass>@<host>-pooler.<region>.aws.neon.tech/<db>?sslmode=require` | Neon pooled runtime URL                                                                                                  |
+| `DIRECT_URL`                   | `postgresql://<user>:<pass>@<host>.<region>.aws.neon.tech/<db>?sslmode=require`        | Neon direct/unpooled URL (manual migrations only)                                                                        |
+| `BETTER_AUTH_SECRET`           | `<random-hex-min-32-chars>`                                                            | Generate with `openssl rand -hex 32`                                                                                     |
+| `BETTER_AUTH_URL`              | `https://twiggyapi-production-bdc9a223.up.railway.app`                                 | Public HTTPS URL of Railway API (no trailing slash)                                                                      |
+| `WEB_ORIGIN`                   | `https://twiggy-genie-red-one.vercel.app`                                              | Exact public HTTPS origin of Vercel app (no trailing slash)                                                              |
+| `AUTH_COOKIE_SAME_SITE`        | `lax`                                                                                  | Safe & Incognito-compatible with the same-origin Next.js proxy                                                           |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | `<your-gemini-api-key>`                                                                | Server-side only                                                                                                         |
+| `GEMINI_MODEL`                 | `gemini-3.5-flash-lite`                                                                | Verified in final 40-intent eval (`gemini-3.6-flash` hit free-tier daily quota; `env.ts` fallback is `gemini-2.5-flash`) |
+| `GEMINI_THINKING_LEVEL`        | `minimal`                                                                              | Avoids excess thinking latency/tokens                                                                                    |
+| `TRUST_PROXY_HOPS`             | `1`                                                                                    | Optional override (defaults to `1` in `production`, `0` in dev/test; never set blindly to `true`)                        |
+| `MCP_SERVER_URL`               | _(omit)_                                                                               | Omit to auto-derive `http://127.0.0.1:<PORT>/mcp` from runtime `PORT`. Literal `${PORT}` is rejected!                    |
+| `LOG_LEVEL`                    | `info`                                                                                 | Structured Pino logs with redacted secrets, prompts, `requestBodyValues`, `responseBody`, and auth/cookies               |
 
 _(Do **not** set `PORT` manually on Railway — Railway injects it at runtime.)_
 
@@ -64,10 +73,10 @@ _(Do **not** set `PORT` manually on Railway — Railway injects it at runtime.)_
 
 ### Environment Variables (Vercel)
 
-| Variable           | Example / Placeholder          | Notes                                                                                              |
-| ------------------ | ------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `API_UPSTREAM_URL` | `https://<api>.up.railway.app` | **Server-only** upstream URL read by `apps/web/src/app/api/[...path]/route.ts` (no trailing slash) |
-| `WEB_ORIGIN`       | `https://<app>.vercel.app`     | Optional explicit CSRF origin allowlist for state-changing proxied requests                        |
+| Variable           | Example / Placeholder                                  | Notes                                                                                              |
+| ------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `API_UPSTREAM_URL` | `https://twiggyapi-production-bdc9a223.up.railway.app` | **Server-only** upstream URL read by `apps/web/src/app/api/[...path]/route.ts` (no trailing slash) |
+| `WEB_ORIGIN`       | `https://twiggy-genie-red-one.vercel.app`              | Optional explicit CSRF origin allowlist for state-changing proxied requests                        |
 
 > **Leave `NEXT_PUBLIC_API_URL` UNSET on Vercel** so the browser uses same-origin `/api/*` requests through the Next.js Route Handler proxy.
 > Never configure `DATABASE_URL`, `DIRECT_URL`, `BETTER_AUTH_SECRET`, or `GOOGLE_GENERATIVE_AI_API_KEY` on Vercel.
@@ -98,25 +107,26 @@ Across unrelated public suffixes (`*.vercel.app` ↔ `*.up.railway.app`), modern
 
 ## 6. Post-Deployment Smoke Checks (Windows PowerShell)
 
-Replace `<API>` with your Railway URL and `<APP>` with your Vercel URL:
-
 ```powershell
+$API = "https://twiggyapi-production-bdc9a223.up.railway.app"
+$APP = "https://twiggy-genie-red-one.vercel.app"
+
 # 1. Backend health
-Invoke-RestMethod "<API>/health"
+Invoke-RestMethod "$API/health"
 
 # 2. Mint an isolated evaluator token (official contract)
-$tok = (Invoke-RestMethod -Method Post -Uri "<API>/api/eval/token" `
+$tok = (Invoke-RestMethod -Method Post -Uri "$API/api/eval/token" `
   -ContentType "application/json" `
   -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}').token
 
 # 3. Verify remote MCP tool discovery (exact 8 tools)
-Invoke-RestMethod -Method Post -Uri "<API>/mcp" `
+Invoke-RestMethod -Method Post -Uri "$API/mcp" `
   -Headers @{ Authorization = "Bearer $tok"; Accept = "application/json, text/event-stream" } `
   -ContentType "application/json" `
   -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
-# 4. Verify frontend loads and same-origin proxy rejects untrusted Origin
-Invoke-WebRequest "<APP>/" -UseBasicParsing | Select-Object StatusCode
+# 4. Verify frontend loads
+Invoke-WebRequest "$APP/" -UseBasicParsing | Select-Object StatusCode
 ```
 
-5. **Manual Incognito check (required):** Open an Incognito browser window at `<APP>`, sign up/sign in, reload the page to confirm the session persists, send `"spicy veg under 300"`, preview and verify cart state, then sign out.
+5. **Manual Incognito check (required):** Open an Incognito browser window at `https://twiggy-genie-red-one.vercel.app`, sign up/sign in, reload the page to confirm the session persists, send `"spicy veg under 300"`, preview and verify cart state, then sign out.

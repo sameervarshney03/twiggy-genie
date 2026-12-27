@@ -327,3 +327,15 @@ Chronological log of actual completed work and executed verification commands. O
   - `pnpm build`: passed across all 4 packages (`apps/web` includes dynamic `ƒ /api/[...path]`).
   - `pnpm test:integration` (isolated Neon testing branch): **6 test files passed, 18/18 live tests passed** (`158.36s`).
   - `pnpm test:e2e` (Playwright, mock LLM + isolated Neon testing branch): **2/2 passed** (`1.7m`).
+
+## 2026-12-27 (IST) — Final Evaluation Integrity Audit & Submission Docs
+
+- Audited `eval-results/report-full-2026-12-27T05-51-32-978Z.{json,md}` (commit `1f76f3e`, `gemini-3.5-flash-lite`, `thinkingLevel: "minimal"`, **zero live Gemini calls**):
+  - Verified `gemini-3.5-flash-lite` executed on the single LLM turn (`#2` `"get me a light jain lunch"`, `3,425ms`, `2,296` in / `42` out / `0` reasoning / `2,338` total tokens).
+  - Independently recomputed: `37/40` (`92.5%`) reported `PASS`, `39/40` `VERIFIED_COMPLIANT`, `1` `UNASSESSED` (`#5`), `0` violations, `52` MCP tool calls (`1.30/case`), avg latency `6,176.3ms`, P95 `15,083ms`, true even-sample median `4,363ms` vs reported nearest-rank `4,361ms`, `60` deterministic / `1` LLM turn, `0` missing-usage turns, `$0.00` billed cost (free tier), `12/12` supplemental safety checks.
+  - Caught semantic false positive on **`#15` (Delhi)** and **`#29` (Pune)** (`"chicken biryani for two"`): authoritative catalogue has `0` biryani dishes in both cities; agent truthfully returned `no_matches` without substituting, **but** `evals/src/runner.ts` blindly staged `recommendations[0]` (`1× D0522 Pav Bhaji` / `1× D1163 Gulab Jamun`) at qty `1`. Protocol compliance (`confirm_before_order`) passed; semantic task fulfilment did **not** (`35/40 = 87.5%` audited full-task fulfilment).
+  - Verified `#5` (Pune `0` biryani), `#20` (Mumbai `0` Desserts restaurants/dishes), and `#34` (Hyderabad `0` Desserts restaurants/dishes and `0` veg tree-nut-free dishes `< ₹150`).
+- Preserved original evaluation reports completely unmodified.
+- Fixed both general reusable defects in `evals/src/scorers.ts` + `evals/src/runner.ts` (`selectConfirmationCandidateDish()` refuses to stage unrelated dishes after `no_matches` and honors extracted quantities; even-sample arithmetic median for `p === 50`) with regression tests in `evals/src/scorers.test.ts`.
+- Created sanitized version-controlled evaluation summary: `docs/evaluations/2026-12-27-final-eval-summary.md`.
+- Updated `README.md`, `ARCHITECTURE.md`, `docs/WALKTHROUGH_PREP.md`, `docs/DEPLOYMENT.md` (actual live Vercel/Railway/MCP URLs), `PROJECT_CONTEXT.md`, `BUILD_LOG.md`, and `AI_USAGE.md`.
