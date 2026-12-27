@@ -14,10 +14,28 @@ AI-powered food ordering platform built for the **AccioJob / India AI Open (Roun
 | **Public Repository**                     | https://github.com/sameervarshney03/twiggy-genie                    |
 
 ---
+## Demo Login for Judges
+
+Live App: https://twiggy-genie-red-one.vercel.app/
+
+| Field | Value |
+|-------|-------|
+| Email | demo@user.in |
+| Password | demouser |
+
+Alternatively, judges can create a fresh account to test
+personalized dietary preferences, allergies and cart isolation.
+
+All orders are simulated. No real payments are processed.
+
 
 ## Quick Demo for Judges
 
-> **Fresh-account approach (no shared credentials published):** Twiggy Genie enforces strict per-user isolation, so judges can create a fresh isolated account directly on the live app or mint an isolated evaluator bearer token via `POST /api/eval/token`. No pre-seeded demo passwords or private API secrets are published.
+> **Demo access:** Judges can use the demo credentials above
+> for immediate access or create a fresh account to test
+> personalized preferences and cart isolation. External MCP
+> clients can obtain an isolated evaluator bearer token via
+> `POST /api/eval/token`.
 
 ### Option A — Live Web App (`https://twiggy-genie-red-one.vercel.app`)
 
@@ -281,7 +299,7 @@ pnpm db:check && pnpm db:migrate && pnpm db:seed && pnpm db:verify
 pnpm dev
 ```
 
-### Safe Demo Signup (No Private Credentials Published)
+### Fresh Account Signup
 
 Open `https://twiggy-genie-red-one.vercel.app` (or `http://localhost:3000`), click **Create account**, register any email + password (`>= 8` chars; `@eval.twiggy-genie.invalid` is reserved and blocked), complete the onboarding preferences (city, diet, allergens, default budget), and chat with Twiggy Genie.
 
