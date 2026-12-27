@@ -9,26 +9,25 @@
 - **Remote MCP Endpoint (Streamable HTTP):** `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`
 - **Evaluator Token Endpoint:** `https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token`
 
-## System Architecture (Planned End State)
+## Implemented System Architecture
 
 ```mermaid
 flowchart LR
-  User["User / Browser"] --> Web["apps/web (Next.js App Router on Vercel)"]
-  Eval["Automated Evaluator / MCP Client"] --> EvalToken["POST /api/eval/token"]
+  User["User / Browser"] --> Web["apps/web (Next.js 15 on Vercel)"]
+  Eval["Automated Evaluator / MCP Inspector"] --> EvalToken["POST /api/eval/token"]
   Eval --> MCP["/mcp (Streamable HTTP)"]
-  Web -->|"REST / Auth / SSE"| API["apps/api (Express.js on Railway)"]
-  Web -->|"Agent Tool Calls (same MCP tools)"| MCP
+  Web -->|"/api/* same-origin proxy"| API["apps/api (Express 4 on Railway, 1 replica)"]
   subgraph Backend ["apps/api — Modular Monolith"]
     Auth["Better Auth + Hashed Opaque Eval Tokens"]
     Commerce["Commerce Services + M5 Guardrails"]
     MCP
-    Agent["Gemini Agent (Vercel AI SDK)"]
+    Agent["Hybrid Agent (Deterministic Fast Paths + Gemini)"]
     Sim["Order Lifecycle Simulator + SSE"]
   end
   API --> Auth
   API --> Commerce
   API --> Agent
-  Agent --> MCP
+  Agent -->|"Internal short-lived Bearer"| MCP
   MCP --> Commerce
   Commerce --> Sim
   Auth --> DB[("Neon PostgreSQL (packages/db / Drizzle ORM)")]
@@ -45,9 +44,9 @@ Co-locating the Commerce API, authentication, agent orchestration, SSE streaming
 - Shares a single PostgreSQL connection pool and transactional boundary for order placement and confirmation consumption.
 - Keeps frontend (`apps/web`) strictly decoupled from database access (`apps/web` never imports `@twiggy/db`).
 
-## Implemented Database Schema (`packages/db`, Phase 1B)
+## Implemented Database Schema (`packages/db`, Migrations `0000`–`0002`)
 
-13 PostgreSQL tables managed via Drizzle ORM and SQL migrations (`packages/db/drizzle/0000_married_jack_murdock.sql`):
+15 PostgreSQL tables managed via Drizzle ORM and reviewed SQL migrations (`0000_married_jack_murdock.sql`, `0001_low_electro.sql`, and `0002_late_drax.sql` — adding `conversations` and `conversation_messages`):
 
 ```mermaid
 erDiagram
@@ -69,7 +68,7 @@ erDiagram
   orders ||--|{ order_items : contains
 ```
 
-### Key Implemented Invariants vs Future Application-Layer Guarantees
+### Key Implemented Invariants (Database & Application Layers)
 
 **Implemented at the database layer (Phase 1B):**
 
@@ -85,7 +84,7 @@ erDiagram
 - **Immutable history:** `order_items` snapshots dish name, integer price, `veg_type`, `jain_friendly`, and `allergens`.
 - **Connection pooling:** `DATABASE_URL` (pooled Neon endpoint) for app runtime/seeding/verification; `DIRECT_URL` (unpooled, `max: 1`) exclusively for migrations/DDL.
 
-**Future application-layer guarantees (Phases 2–3):**
+**Implemented application-layer guarantees (Phases 2–3):**
 
 - Transactional `SELECT ... FOR UPDATE` on `carts` enforcing `dish.restaurant_id === cart.restaurant_id` and bumping `cart_version` on every edit.
 - Atomic confirmation consumption verifying ownership, unexpired timestamp, `cart_version`, snapshot digest equality, >INR 2,000 high-value approval round, and profile-budget approval.
@@ -171,7 +170,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant Client as REST / Future MCP Client
+  participant Client as REST / MCP Client
   participant API as apps/api (Cart + Checkout Services)
   participant DB as PostgreSQL
 

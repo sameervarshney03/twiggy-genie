@@ -28,7 +28,7 @@
 | Provider timeouts / rate limits            |                               **`0 / 0`** |                             `0 / 0` |                                 `1 / 11` |
 | Total / avg agent MCP tool calls           |       **`49 / 1.225`** _(rounded `1.23`)_ |                         `52 / 1.30` |                              `33 / 0.82` |
 | Latency — avg (pacing excluded)            |   **`6,252.425ms`** _(rounded `6,252ms`)_ |                         `6,176.3ms` |                                `7,180ms` |
-| Latency — median                           |     **`4,664.5ms`** _(rounded `4,665ms`)_ | `4,361ms` reported / `4,363ms` true |                                `4,338ms` |
+| Latency — median                           |     **`4,664.5ms`** _(rounded `4,665ms`)_ | `4,361ms` reported / `4,363ms` true |    `4,338ms` reported / `4,396.5ms` true |
 | Latency — P95 (nearest-rank)               |               **`17,315ms`** _(index 37)_ |                          `15,083ms` |                               `10,436ms` |
 | Latency — min / max / pacing               |            `4,050ms` / `18,284ms` / `0ms` |      `3,821ms` / `16,411ms` / `0ms` |                       — / — / `25,000ms` |
 | Deterministic vs LLM turns                 |                 **`55 / 1` (`56` total)** |               `60 / 1` (`61` total) |                   `34 / 13` (`47` total) |

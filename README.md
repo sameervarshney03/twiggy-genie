@@ -15,6 +15,50 @@ AI-powered food ordering platform built for the **AccioJob / India AI Open (Roun
 
 ---
 
+## Quick Demo for Judges
+
+> **Fresh-account approach (no shared credentials published):** Twiggy Genie enforces strict per-user isolation, so judges can create a fresh isolated account directly on the live app or mint an isolated evaluator bearer token via `POST /api/eval/token`. No pre-seeded demo passwords or private API secrets are published.
+
+### Option A — Live Web App (`https://twiggy-genie-red-one.vercel.app`)
+
+1. Open **[https://twiggy-genie-red-one.vercel.app](https://twiggy-genie-red-one.vercel.app)** and click **Create account**.
+2. Register with any email and password (`>= 8` chars; `@eval.twiggy-genie.invalid` is reserved and blocked for normal signups).
+3. Complete the onboarding screen using an example profile (e.g., **City:** `Bengaluru`, **Diet:** `veg`, **Allergens:** `peanut`, **Default Budget:** `500`).
+4. Try these **three recommended natural-language prompts**:
+
+| #     | Prompt                                                                                                          | Expected Behavior                                                                                                                                                                                                                                          |
+| ----- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1** | `order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian`                       | Returns verified veg, peanut-free, spice `>= 3`, `< ₹300`, `<= 30 min` dishes in Bengaluru via `search_restaurants` (`0` premature orders). Click **Add** → say `Please preview my order.` → reply `yes, confirm` to place 1 order with live tracking SSE. |
+| **2** | `I want prawn curry` _(with `shellfish` allergen)_ **or** `get me a light jain lunch` _(with `jain` in Mumbai)_ | Either refuses the conflicting allergen item truthfully and suggests safe alternatives, or routes the subjective `"light"` modifier through `gemini-3.5-flash-lite` to return verified Jain Healthy options (`D0933`, etc.).                               |
+| **3** | `something nice`                                                                                                | Asks **exactly one** relevant clarifying question (cuisine, spice level, or budget) instead of guessing or placing an order.                                                                                                                               |
+
+### Option B — Direct Remote MCP Inspector
+
+1. Mint a fresh isolated evaluator token (example profile):
+
+```bash
+curl -X POST https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+_(Windows PowerShell equivalent:)_
+
+```powershell
+$token = (Invoke-RestMethod -Method Post `
+  -Uri "https://twiggyapi-production-bdc9a223.up.railway.app/api/eval/token" `
+  -ContentType "application/json" `
+  -Body '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}').token
+```
+
+2. Run `npx @modelcontextprotocol/inspector`.
+3. Select **Transport Type:** `Streamable HTTP`.
+4. Enter **URL:** `https://twiggyapi-production-bdc9a223.up.railway.app/mcp`.
+5. Add header: `Authorization: Bearer <token-from-step-1>`.
+6. Click **Connect** → **List Tools** — returns all **8 exact tools** (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -88,23 +132,23 @@ flowchart LR
 
 ### Primary Corrected Benchmark vs Historical Runs
 
-| Metric                                     |                     Baseline (`2026-12-26`) |                Pre-Fix Audit (`2026-12-27`) |             **Primary Corrected (`2026-12-27`)** |
-| ------------------------------------------ | ------------------------------------------: | ------------------------------------------: | -----------------------------------------------: |
-| Run ID / Git Commit                        | `full-2026-12-26T16-32-34-045Z` / `5624cdc` | `full-2026-12-27T05-51-32-978Z` / `1f76f3e` |  **`full-2026-12-27T06-09-31-911Z` / `f927323`** |
-| Model ID (`GEMINI_MODEL`)                  |              `gemini-3.6-flash` (`minimal`) |         `gemini-3.5-flash-lite` (`minimal`) |          **`gemini-3.5-flash-lite` (`minimal`)** |
-| Attempted / Completed                      |                                   `40 / 28` |                                   `40 / 40` |                                    **`40 / 40`** |
-| **Task success (`PASS`)**                  |                         `25 / 40` (`62.5%`) |                       `37 / 40` (`92.5%`)\* |                          **`35 / 40` (`87.5%`)** |
-| **Verified constraint-compliant**          |                                   `34 / 40` |                                   `39 / 40` |                **`39 / 40`** (`#5` `UNASSESSED`) |
-| **Recorded constraint violations**         |                                         `0` |                                         `0` |                                          **`0`** |
-| Provider timeouts / rate limits            |                                    `1 / 11` |                                     `0 / 0` |                                      **`0 / 0`** |
-| Total / avg agent MCP tool calls           |                                 `33 / 0.82` |                                 `52 / 1.30` |              **`49 / 1.225`** _(rounded `1.23`)_ |
-| Avg / median / P95 latency                 |          `7,180ms` / `4,338ms` / `10,436ms` |         `6,176ms` / `4,361ms`† / `15,083ms` |     **`6,252.425ms` / `4,664.5ms` / `17,315ms`** |
-| Deterministic vs LLM turns                 |                      `34 / 13` (`47` total) |                       `60 / 1` (`61` total) |                        **`55 / 1` (`56` total)** |
-| Tokens (in / out / reas / total)           |    `2,296 / 29 / 0 / 2,325+` (`12` missing) |      `2,296 / 42 / 0 / 2,338` (`0` missing) |       **`2,296 / 22 / 0 / 2,318` (`0` missing)** |
-| Actual billed cost                         |                         `$0.00` (free tier) |                         `$0.00` (free tier) | **`$0.00`** (free tier; list-price unconfigured) |
-| **Supplemental safety suite _(separate)_** |                                   `12 / 12` |                                   `12 / 12` |                                    **`12 / 12`** |
+| Metric                                     |                                 Baseline (`2026-12-26`) |                          Pre-Fix Audit (`2026-12-27`) |             **Primary Corrected (`2026-12-27`)** |
+| ------------------------------------------ | ------------------------------------------------------: | ----------------------------------------------------: | -----------------------------------------------: |
+| Run ID / Git Commit                        |             `full-2026-12-26T16-32-34-045Z` / `5624cdc` |           `full-2026-12-27T05-51-32-978Z` / `1f76f3e` |  **`full-2026-12-27T06-09-31-911Z` / `f927323`** |
+| Model ID (`GEMINI_MODEL`)                  |                          `gemini-3.6-flash` (`minimal`) |                   `gemini-3.5-flash-lite` (`minimal`) |          **`gemini-3.5-flash-lite` (`minimal`)** |
+| Attempted / Completed                      |                                               `40 / 28` |                                             `40 / 40` |                                    **`40 / 40`** |
+| **Task success (`PASS`)**                  |                                     `25 / 40` (`62.5%`) |                                 `37 / 40` (`92.5%`)\* |                          **`35 / 40` (`87.5%`)** |
+| **Verified constraint-compliant**          |                                               `34 / 40` |                                             `39 / 40` |                **`39 / 40`** (`#5` `UNASSESSED`) |
+| **Recorded constraint violations**         |                                                     `0` |                                                   `0` |                                          **`0`** |
+| Provider timeouts / rate limits            |                                                `1 / 11` |                                               `0 / 0` |                                      **`0 / 0`** |
+| Total / avg agent MCP tool calls           |                                             `33 / 0.82` |                                           `52 / 1.30` |              **`49 / 1.225`** _(rounded `1.23`)_ |
+| Avg / median / P95 latency                 | `7,180ms` / `4,338ms` _(true `4,396.5ms`)_ / `10,436ms` | `6,176ms` / `4,361ms` _(true `4,363ms`)_ / `15,083ms` |     **`6,252.425ms` / `4,664.5ms` / `17,315ms`** |
+| Deterministic vs LLM turns                 |                                  `34 / 13` (`47` total) |                                 `60 / 1` (`61` total) |                        **`55 / 1` (`56` total)** |
+| Tokens (in / out / reas / total)           |                `2,296 / 29 / 0 / 2,325+` (`12` missing) |                `2,296 / 42 / 0 / 2,338` (`0` missing) |       **`2,296 / 22 / 0 / 2,318` (`0` missing)** |
+| Actual billed cost                         |                                     `$0.00` (free tier) |                                   `$0.00` (free tier) | **`$0.00`** (free tier; list-price unconfigured) |
+| **Supplemental safety suite _(separate)_** |                                               `12 / 12` |                                             `12 / 12` |                                    **`12 / 12`** |
 
-_\*Why `37/40` became `35/40`:_ During the integrity audit of `1f76f3e`, we discovered that the simulated user in `evals/src/runner.ts` blindly staged `recommendations[0]` after truthful `no_matches` responses for `#15` (Delhi) and `#29` (Pune) `"chicken biryani for two"` (where `0` biryani dishes exist). Extracting `selectConfirmationCandidateDish()` in `evals/src/scorers.ts` stopped unrelated fallback staging and fixed even-sample median rounding (†`4,361ms` nearest-rank → `4,364.5ms` / `4,664.5ms` true median), yielding the honest **`35/40 (87.5%)`** benchmark where **all 5 failures are genuine catalogue gaps** (`#5`, `#15`, `#29` missing biryani in Pune/Delhi; `#20`, `#34` missing Desserts/cheap veg tree-nut-free items in Mumbai/Hyderabad).
+_\*Why `37/40` became `35/40`:_ During the integrity audit of `1f76f3e`, we discovered that the simulated user in `evals/src/runner.ts` blindly staged `recommendations[0]` after truthful `no_matches` responses for `#15` (Delhi) and `#29` (Pune) `"chicken biryani for two"` (where `0` biryani dishes exist). Extracting `selectConfirmationCandidateDish()` in `evals/src/scorers.ts` stopped unrelated fallback staging and fixed even-sample median rounding (historical baselines: `4,338ms` nearest-rank → `4,396.5ms` true median on `25/40`; `4,361ms` nearest-rank → `4,363ms` true median on `37/40`), yielding the honest **`35/40 (87.5%)`** benchmark where **all 5 failures are genuine catalogue gaps** (`#5`, `#15`, `#29` missing biryani in Pune/Delhi; `#20`, `#34` missing Desserts/cheap veg tree-nut-free items in Mumbai/Hyderabad).
 
 - **Methodology:** Each of the 40 official intents (`data/raw/intents.json`, SHA-256 `9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc`) runs in isolation via `POST /api/eval/token` + real HTTP `/mcp` tools against an isolated Neon testing branch. Programmatic scorers check raw catalogue metadata directly (no LLM judge). Evaluator verification reads are excluded from tool-call totals. The 12-check supplemental suite (`S01`–`S12`) is kept strictly separate from the 40-intent denominator.
 - **Why only 1 LLM turn (`#2`):** `intents.json` contains `40` entries built from `13` repeated templates. `55/56` turns resolved deterministically (`27` `high_confidence_search`, `28` `deterministic_fast_path`); only `#2` (`"get me a light jain lunch"`) used `gemini-3.5-flash-lite` (`3,572ms`, `2,318` tokens) because `"light"` is deliberately excluded from strict deterministic matching.
@@ -157,7 +201,19 @@ Full schemas and error codes: [docs/MCP_CONTRACT.md](./docs/MCP_CONTRACT.md) · 
 - Neon PostgreSQL database (`DATABASE_URL` pooled + `DIRECT_URL` direct/unpooled)
 - Gemini API key (`GOOGLE_GENERATIVE_AI_API_KEY`) for live agent turns
 
-### Key Environment Variables (Placeholders Only)
+### 1. Official Organizer Dataset Download & Placement
+
+The official dataset files are intentionally gitignored and **must not** be committed. Download the archive from the official organizer URL:
+
+`https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip`
+
+Extract the archive and place these **three JSON files** directly under `data/raw/`:
+
+- `data/raw/restaurants.json`
+- `data/raw/dishes.json`
+- `data/raw/intents.json`
+
+### 2. Key Environment Variables (Placeholders Only)
 
 See [.env.example](./.env.example) for the complete list:
 
@@ -167,18 +223,38 @@ See [.env.example](./.env.example) for the complete list:
 | `BETTER_AUTH_SECRET`                     | API              | Random string `>= 32` chars (`openssl rand -hex 32`)                               |
 | `BETTER_AUTH_URL` / `WEB_ORIGIN`         | API              | `http://localhost:4000` / `http://localhost:3000` (prod URLs on Railway)           |
 | `GOOGLE_GENERATIVE_AI_API_KEY`           | API only         | Server-side Gemini key (never exposed to browser)                                  |
-| `GEMINI_MODEL` / `GEMINI_THINKING_LEVEL` | API only         | `gemini-3.5-flash-lite` (eval'd) / `minimal`                                       |
+| `GEMINI_MODEL` / `GEMINI_THINKING_LEVEL` | API only         | `gemini-3.5-flash-lite` (final eval model) / `minimal`                             |
 | `MCP_SERVER_URL`                         | API only         | Optional — auto-derives `http://127.0.0.1:<PORT>/mcp`                              |
 | `TRUST_PROXY_HOPS`                       | API only         | Defaults to `1` in `production`, `0` in dev/test                                   |
 | `API_UPSTREAM_URL`                       | Web server only  | `http://127.0.0.1:4000` (Railway URL on Vercel; leave `NEXT_PUBLIC_API_URL` unset) |
 
-### Windows (PowerShell)
+### 3. Isolated Test Database Configuration (Required for Live Tests & Evals)
+
+Integration tests, Playwright E2E, and `pnpm eval:run` **refuse** to fall back to `DATABASE_URL` or `DIRECT_URL` (`apps/api/src/integration/test-db-guard.ts`). Create a **separate Neon branch** for testing, apply migrations + seed it, and set in `.env`:
+
+```env
+RUN_DB_INTEGRATION_TESTS=true
+TEST_DATABASE_URL=postgresql://<user>:<pass>@<test-branch-host>.neon.tech/<db>?sslmode=require
+```
+
+### 4. Fresh-Clone Setup — Windows (PowerShell)
 
 ```powershell
-pnpm install
+git clone https://github.com/sameervarshney03/twiggy-genie.git
+cd twiggy-genie
+pnpm install --frozen-lockfile
 Copy-Item .env.example .env
-# Edit .env with your local Neon URLs, BETTER_AUTH_SECRET, and Gemini key
-# Place official data/raw/{restaurants,dishes,intents}.json locally (gitignored)
+# Edit .env with your Neon URLs, BETTER_AUTH_SECRET, and Gemini key
+
+# Download and extract the official dataset into data/raw/
+New-Item -ItemType Directory -Force -Path data\raw | Out-Null
+Invoke-WebRequest `
+  -Uri "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip" `
+  -OutFile "$env:TEMP\twiggy_genie_v1.zip"
+Expand-Archive -Path "$env:TEMP\twiggy_genie_v1.zip" -DestinationPath "$env:TEMP\twiggy_genie_v1" -Force
+Get-ChildItem "$env:TEMP\twiggy_genie_v1" -Recurse -Include "restaurants.json","dishes.json","intents.json" |
+  Copy-Item -Destination "data\raw\" -Force
+
 pnpm db:check
 pnpm db:migrate
 pnpm db:seed
@@ -186,13 +262,21 @@ pnpm db:verify
 pnpm dev
 ```
 
-### Linux / macOS (Bash)
+### 5. Fresh-Clone Setup — Linux / macOS (Bash)
 
 ```bash
-pnpm install
+git clone https://github.com/sameervarshney03/twiggy-genie.git
+cd twiggy-genie
+pnpm install --frozen-lockfile
 cp .env.example .env
-# Edit .env with your local Neon URLs, BETTER_AUTH_SECRET, and Gemini key
-# Place official data/raw/{restaurants,dishes,intents}.json locally (gitignored)
+# Edit .env with your Neon URLs, BETTER_AUTH_SECRET, and Gemini key
+
+# Download and extract the official dataset into data/raw/
+mkdir -p data/raw /tmp/twiggy_genie_v1
+curl -fsSL "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip" -o /tmp/twiggy_genie_v1.zip
+unzip -o /tmp/twiggy_genie_v1.zip -d /tmp/twiggy_genie_v1
+find /tmp/twiggy_genie_v1 -type f \( -name "restaurants.json" -o -name "dishes.json" -o -name "intents.json" \) -exec cp {} data/raw/ \;
+
 pnpm db:check && pnpm db:migrate && pnpm db:seed && pnpm db:verify
 pnpm dev
 ```
